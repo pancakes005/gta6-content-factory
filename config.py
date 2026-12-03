@@ -130,6 +130,9 @@ ELEVENLABS_MAX_SPEED = _env_float("ELEVENLABS_MAX_SPEED", 1.10)  # ceiling when 
 _seed = _env("ELEVENLABS_SEED")
 ELEVENLABS_SEED = int(_seed) if _seed.isdigit() else None        # optional: more repeatable takes
 MAX_ATEMPO = 1.08             # last-resort time-stretch; more starts to sound rushed
+# Offline tests with no ElevenLabs key and no espeak-ng: allow a SILENT placeholder track
+# (clearly flagged in the log, manifest and summary). Set false to fail instead.
+ALLOW_SILENT_VOICE = _env_bool("FACTORY_ALLOW_SILENT_VOICE", True)
 
 # --------------------------------------------------------------------------
 # Whisper (subtitle sync)

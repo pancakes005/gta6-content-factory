@@ -4,10 +4,11 @@ music + sound design, and render the final 1080x1920 / 30 fps MP4.
 from __future__ import annotations
 
 import random
+import shutil
 from pathlib import Path
 
 import config
-from src.utils import (FactoryError, escape_filter_path, ffprobe_json, log, media_duration,
+from src.utils import (FactoryError, ffprobe_json, log, media_duration,
                        run_ffmpeg)
 
 GRADES = {
@@ -129,14 +130,27 @@ def _write_concat_list(files: list[Path], path: Path) -> None:
     path.write_text("".join(f"file '{q(f)}'\n" for f in files))
 
 
+def _stage_fonts(dest: Path) -> None:
+    """Copy the bundled fonts into the render folder (tiny files; the work dir is temporary)."""
+    dest.mkdir(parents=True, exist_ok=True)
+    for f in config.FONTS_DIR.iterdir():
+        if f.suffix.lower() in (".otf", ".ttf", ".ttc") and not (dest / f.name).exists():
+            shutil.copyfile(f, dest / f.name)
+
+
 def compose_final(*, body: Path, voice: Path, subtitles: Path, duration: float, mood: str,
                   cut_times: list[float], outro_start: float | None, out_path: Path,
                   rng: random.Random, label: str) -> dict:
     D = round(duration, 3)
     inputs: list[str] = ["-i", str(body), "-i", str(voice)]
     fc: list[str] = []
-    fonts = escape_filter_path(config.FONTS_DIR)
-    fc.append(f"[0:v]ass=subtitles.ass:fontsdir={fonts},format=yuv420p[v]")
+    # FFmpeg runs with cwd = the subtitles folder, and the fonts are copied next to
+    # subtitles.ass, so the filter only sees relative names. An absolute Windows path
+    # (C:\\Users\\...) in fontsdir= is split at the drive-letter colon by the filtergraph
+    # parser: libass then opens the fonts folder as the subtitle file and FFmpeg stops
+    # with "Error initializing filters ... Invalid argument".
+    _stage_fonts(subtitles.parent / "fonts")
+    fc.append("[0:v]ass=subtitles.ass:fontsdir=fonts,format=yuv420p[v]")
     stereo = "aformat=sample_rates=48000:channel_layouts=stereo"
     fc.append(f"[1:a]{stereo},acompressor=threshold=-20dB:ratio=3:attack=5:release=120:makeup=2,"
               f"apad,atrim=0:{D},asplit=2[vo][vsc]")

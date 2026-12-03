@@ -49,7 +49,7 @@ are rejected and sent back to Claude for revision. Every video shows a
 
 - **Python 3.10+**
 - **FFmpeg 6+** with libx264 and libass (`apt install ffmpeg` / `brew install ffmpeg` / [ffmpeg.org](https://ffmpeg.org))
-- *(optional)* **espeak-ng**: offline test voice when no ElevenLabs key (`apt install espeak-ng` / `brew install espeak-ng`)
+- *(optional)* **espeak-ng**: offline test voice when no ElevenLabs key (`apt install espeak-ng` / `brew install espeak-ng` / Windows: the `.msi` from [espeak-ng releases](https://github.com/espeak-ng/espeak-ng/releases), found automatically in `C:\Program Files\eSpeak NG`, or set `ESPEAK_NG_PATH`)
 
 ### 2. Python packages
 
@@ -166,7 +166,7 @@ missing (or force it with `--mock`):
 | Missing | Fallback |
 |---|---|
 | Claude credentials | 12 hand-written, speculation-framed theory scripts (`src/mock_data.py`) |
-| ElevenLabs key | espeak-ng robotic voice (or a silent timing track). Useful for checking timing only |
+| ElevenLabs key | espeak-ng robotic voice. Useful for checking timing only. Without espeak-ng: a **silent** placeholder track, flagged as `⚠ NO VOICEOVER` in the log, summary and `manifest.json` (`FACTORY_ALLOW_SILENT_VOICE=false` makes it an error instead) |
 | Whisper model / backend | Estimated word timing from syllables + punctuation pauses |
 | Gameplay footage | Auto-generated abstract placeholders stamped **"SAMPLE PLACEHOLDER - NOT GAMEPLAY"** |
 | Music / SFX | Procedurally synthesized, royalty-free samples |
@@ -227,6 +227,16 @@ output/
 - **Spec check:** each render is verified with ffprobe (1080×1920, 30 fps, 30–45 s, audio)
   before it is moved into `output/videos`.
 - **Lock file** prevents two processes from rendering the same batch.
+
+## Troubleshooting
+
+- **FFmpeg errors:** when an FFmpeg command fails, the complete command and the full,
+  untruncated stderr are saved to `output/logs/ffmpeg/<time>_<step>.log`. The console shows
+  that path plus the lines that name the failing filter or option.
+- **Whisper:** `python main.py --check` shows the real reason faster-whisper can't load
+  (e.g. `DLL load failed` on Windows: install the Microsoft Visual C++ Redistributable x64, then
+  `pip install --force-reinstall faster-whisper ctranslate2 onnxruntime av`). Without Whisper,
+  subtitles use estimated timing and the batch still completes.
 
 ## Tuning
 

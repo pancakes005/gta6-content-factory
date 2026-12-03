@@ -67,14 +67,25 @@ def environment_report() -> bool:
                               ("libx264", "libx264" in encoders)):
             print(f"  {name:<17} {'ok' if present else 'MISSING'}")
             ok &= present
-    print(f"  espeak-ng         {check_binary('espeak-ng') or 'not installed (optional offline test voice)'}")
+    from src.voice_generator import find_espeak
+    print(f"  espeak-ng         {find_espeak() or 'not found -> offline test videos get a SILENT voice track (install it, see README)'}")
     for mod in ("anthropic", "elevenlabs", "faster_whisper", "pydantic", "tqdm"):
         try:
             __import__(mod)
             print(f"  {mod:<17} ok")
-        except ImportError:
-            print(f"  {mod:<17} MISSING (pip install -r requirements.txt)")
+        except ModuleNotFoundError as exc:
+            if exc.name != mod:   # the package is there, one of ITS dependencies is not
+                print(f"  {mod:<17} BROKEN ({exc}) -> pip install --force-reinstall {mod.replace('_', '-')}")
+            else:
+                print(f"  {mod:<17} MISSING (pip install -r requirements.txt)")
             ok &= mod not in ("faster_whisper",)
+        except Exception as exc:  # noqa: BLE001 - e.g. "DLL load failed" on Windows
+            if mod == "faster_whisper":
+                from src.subtitle_generator import whisper_import_hint
+                print(f"  {mod:<17} BROKEN ({whisper_import_hint(exc)}) -> subtitles use estimated timing")
+            else:
+                print(f"  {mod:<17} BROKEN ({type(exc).__name__}: {exc})")
+                ok = False
     print(f"  Claude            {'credentials found' if config.has_anthropic_credentials() else 'no credentials -> MOCK scripts'}"
           f" (model {config.CLAUDE_MODEL})")
     print(f"  ElevenLabs        {'key found' if config.has_elevenlabs_key() else 'no key -> offline test voice'}")
@@ -214,6 +225,12 @@ def main(argv: list[str] | None = None) -> int:
                             "Set ANTHROPIC_API_KEY (or run `ant auth login`) for original AI scripts.")
             if voice_mock and not (args.mock or args.mock_voice or config.FORCE_MOCK):
                 log.warning("No ELEVENLABS_API_KEY - using the offline test voice (espeak-ng).")
+            if voice_mock:
+                from src.voice_generator import ESPEAK_HELP, find_espeak
+                if not find_espeak():
+                    log.warning("espeak-ng not found: offline videos will have a SILENT placeholder voice track"
+                                "%s. %s", "" if config.ALLOW_SILENT_VOICE else " - not allowed "
+                                "(FACTORY_ALLOW_SILENT_VOICE=false), videos will fail", ESPEAK_HELP)
             if not voice_mock and not config.VOICE_ID:
                 log.error("ELEVENLABS_API_KEY is set but no voice is selected. Add FACTORY_VOICE_ID=<id> "
                           "to .env (find one with `python main.py --list-voices`), or use --mock-voice.")
@@ -239,13 +256,18 @@ def main(argv: list[str] | None = None) -> int:
     failed = [v for v in vids if v["status"] != "done"]
     print()
     print(f"━━ Batch {result['batch_id']}: {len(done)}/{len(vids)} videos complete ━━")
+    silent = 0
     for v in done:
-        print(f"  ✓ {v['outputs']['video']}")
+        no_voice = (v["stages"].get("voice") or {}).get("engine") == "silent"
+        silent += no_voice
+        print(f"  ✓ {v['outputs']['video']}{'   ⚠ NO VOICEOVER (silent test track)' if no_voice else ''}")
     for v in failed:
         print(f"  ✗ {v['idea']['title']}: {v['error']}")
     print(f"  Videos:   {config.VIDEOS_DIR / result['batch_id']}")
     print(f"  Scripts:  {config.SCRIPTS_DIR / result['batch_id']}")
     print(f"  Captions: {config.CAPTIONS_DIR / result['batch_id']}")
+    if silent:
+        print(f"  ⚠ {silent} video(s) have no voiceover: espeak-ng was not found and no ElevenLabs voice was used.")
     if failed:
         print("  Some videos failed - run `python main.py --resume` to retry them.")
         return 3

@@ -256,6 +256,8 @@ class BatchRunner:
             log.info("%s voice ✓ %s%s, %.1fs", label, s["voice"]["engine"],
                      f" ({s['voice']['voice_id']}, speed {s['voice']['speed']})" if s["voice"].get("voice_id") else "",
                      s["voice"]["duration"])
+        if s["voice"]["engine"] == "silent":
+            log.warning("%s voice ⚠ SILENT placeholder track - this video has NO voiceover (test only)", label)
         voice_dur = s["voice"]["duration"]
         duration = round(min(config.MAX_DURATION, max(config.MIN_DURATION, voice_dur + config.TAIL_SECONDS)), 3)
 
@@ -265,7 +267,7 @@ class BatchRunner:
                 narration=text, hook=script["script"]["hook"], title=script["title"],
                 highlight=script["highlight_words"], voice_path=Path(s["voice"]["path"]),
                 voice_duration=voice_dur, video_duration=duration, work_dir=work,
-                use_whisper=self.use_whisper)
+                use_whisper=self.use_whisper and s["voice"]["engine"] != "silent")  # nothing to hear
             s["render"] = None
             st.save()
             log.info("%s subtitles ✓ %d words, timing=%s, first word at %.2fs", label,
@@ -328,7 +330,9 @@ class BatchRunner:
             rows.append({"index": v["index"], "title": v["idea"]["title"], "status": v["status"],
                          "viral_score": v["idea"].get("viral_score"), "category": v["idea"].get("category"),
                          "hook": (sc.get("script") or {}).get("hook"), "mood": sc.get("mood"),
-                         "duration": r.get("duration"), "video": v["outputs"].get("video"),
+                         "duration": r.get("duration"),
+                         "voice_engine": (v["stages"].get("voice") or {}).get("engine"),
+                         "video": v["outputs"].get("video"),
                          "caption_file": v["outputs"].get("caption"), "error": v["error"]})
         write_json(self.video_dir / "manifest.json",
                    {"batch_id": st["batch_id"], "status": st["status"], "llm_mock": st["llm_mock"],

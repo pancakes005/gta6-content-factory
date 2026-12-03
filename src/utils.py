@@ -175,7 +175,10 @@ def media_duration(path: Path) -> float:
 def run_ffmpeg(args: Sequence[str], *, duration: float | None = None, desc: str | None = None,
                show_progress: bool = False, cwd: Path | None = None) -> None:
     """Run ffmpeg. With show_progress and a known duration, draws a tqdm bar."""
-    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error"]
+    # "warning" keeps the filter/option messages that explain a failure (with
+    # "error" FFmpeg often only says "Invalid argument"). Output is captured,
+    # never shown unless the command fails.
+    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "level+warning"]
     if show_progress and duration:
         cmd += ["-progress", "pipe:1", "-nostats"]
     cmd += list(args)
@@ -184,7 +187,7 @@ def run_ffmpeg(args: Sequence[str], *, duration: float | None = None, desc: str 
     if not (show_progress and duration):
         res = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
         if res.returncode != 0:
-            raise FFmpegError(f"ffmpeg failed ({desc or 'command'}):\n{res.stderr.strip()[-1500:]}")
+            _ffmpeg_failed(cmd, res.stderr, res.returncode, desc, cwd)
         return
 
     stderr_lines: list[str] = []
@@ -214,7 +217,45 @@ def run_ffmpeg(args: Sequence[str], *, duration: float | None = None, desc: str 
         proc.wait()
         t.join(timeout=2)
         if proc.returncode != 0:
-            raise FFmpegError(f"ffmpeg failed ({desc or 'command'}):\n{''.join(stderr_lines)[-1500:]}")
+            _ffmpeg_failed(cmd, "".join(stderr_lines), proc.returncode, desc, cwd)
+
+
+_ERROR_HINT = re.compile(r"\[(error|fatal|panic)\]|error|invalid|failed|no such|unable|cannot|not found|"
+                         r"unknown|too many|mismatch", re.I)
+
+
+def _ffmpeg_failed(cmd: Sequence[str], stderr: str, code: int, desc: str | None, cwd: Path | None) -> None:
+    """Save the COMPLETE command + stderr to output/logs/ffmpeg/ and raise with the key lines.
+
+    The filter graph is echoed back by FFmpeg on some errors and used to push the real
+    message out of a truncated tail; now nothing is cut and the lines that explain the
+    failure are pulled to the front of the exception message.
+    """
+    import shlex
+    import config  # local import: config does not depend on utils, avoids a cycle at import time
+
+    stderr = stderr or ""
+    report = None
+    try:
+        folder = config.LOGS_DIR / "ffmpeg"
+        folder.mkdir(parents=True, exist_ok=True)
+        report = unique_path(folder / f"{time.strftime('%Y%m%d_%H%M%S')}_{slugify(desc or 'ffmpeg', 40)}.log")
+        report.write_text(
+            f"description: {desc}\nexit code: {code}\ncwd: {cwd or os.getcwd()}\n\n"
+            f"command (argv, JSON):\n{json.dumps(list(cmd), ensure_ascii=False, indent=1)}\n\n"
+            f"command (POSIX shell):\n{shlex.join(cmd)}\n\n"
+            f"---- full stderr ----\n{stderr}", encoding="utf-8")
+    except OSError as exc:  # never let the error report hide the FFmpeg error itself
+        log.debug("could not write ffmpeg error report: %s", exc)
+        report = None
+    log.debug("ffmpeg failed (%s), exit %s, full stderr:\n%s", desc, code, stderr)
+
+    lines = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
+    key = [ln for ln in lines if _ERROR_HINT.search(ln) and len(ln) < 400] or lines[-8:]
+    summary = "\n".join(f"  {ln if len(ln) < 400 else ln[:400] + ' ...'}" for ln in key[-12:])
+    where = f"\n  full command + stderr saved to: {report}" if report else ""
+    # report path first: callers may shorten long messages (batch state keeps 500 chars)
+    raise FFmpegError(f"ffmpeg failed ({desc or 'command'}, exit {code}){where}\n{summary}")
 
 
 def _quote(a: str) -> str:

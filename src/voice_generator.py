@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -143,8 +144,31 @@ def _elevenlabs_tts(text: str, raw_path: Path, speed: float | None = None) -> No
 # --------------------------------------------------------------------------
 # Offline fallbacks (testing only)
 # --------------------------------------------------------------------------
+ESPEAK_HELP = ("Install espeak-ng for an offline test voice: Linux `apt install espeak-ng`, "
+               "macOS `brew install espeak-ng`, Windows: the .msi from "
+               "https://github.com/espeak-ng/espeak-ng/releases (or set ESPEAK_NG_PATH to espeak-ng.exe).")
+_SILENT_WARNED = False
+
+
+def find_espeak() -> str | None:
+    """espeak-ng binary: ESPEAK_NG_PATH, then PATH, then the default Windows install folder
+    (the Windows installer does not add itself to PATH)."""
+    env = os.environ.get("ESPEAK_NG_PATH", "").strip().strip('"')
+    if env and Path(env).is_file():
+        return env
+    found = shutil.which("espeak-ng") or shutil.which("espeak")
+    if found:
+        return found
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+        if base:
+            exe = Path(base) / "eSpeak NG" / "espeak-ng.exe"
+            if exe.is_file():
+                return str(exe)
+    return None
+
+
 def _espeak_tts(text: str, raw_path: Path, speed: float | None = None) -> None:
-    binary = shutil.which("espeak-ng") or shutil.which("espeak")
+    binary = find_espeak()
     if not binary:
         raise FactoryError("espeak-ng not installed")
     # en-us male variant, slightly higher pitch than before for a younger sound
@@ -155,6 +179,16 @@ def _espeak_tts(text: str, raw_path: Path, speed: float | None = None) -> None:
 
 
 def _silent_track(text: str, raw_path: Path, speed: float | None = None) -> None:
+    """NOT a voice: a silent track of the estimated narration length, so timing,
+    subtitles and the render can still be tested. Always announced with a warning."""
+    global _SILENT_WARNED
+    if not config.ALLOW_SILENT_VOICE:
+        raise FactoryError("No speech engine available (no ElevenLabs key in use, espeak-ng not found) and "
+                           "FACTORY_ALLOW_SILENT_VOICE=false. " + ESPEAK_HELP)
+    if not _SILENT_WARNED:
+        _SILENT_WARNED = True
+        log.warning("⚠  NO SPEECH ENGINE: espeak-ng was not found, so these test videos get a SILENT "
+                    "placeholder track instead of a voiceover (subtitles + timing only). %s", ESPEAK_HELP)
     seconds = max(config.MIN_DURATION - 2, len(text.split()) / 2.6)
     run_ffmpeg(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", f"{seconds:.2f}", str(raw_path)],
                desc="silent voice")

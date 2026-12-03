@@ -64,20 +64,42 @@ def _load_whisper():
     try:
         _WHISPER = _load_whisper_backend()
     except Exception as exc:
-        _WHISPER_ERROR = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
+        _WHISPER_ERROR = str(exc).splitlines()[0][:400] if str(exc) else type(exc).__name__
         raise
     return _WHISPER
 
 
 def _load_whisper_backend():
+    # Keep the REAL import error. On Windows faster-whisper usually "fails to import"
+    # because a native dependency (ctranslate2 / onnxruntime / av) cannot load its DLLs,
+    # e.g. a missing Microsoft Visual C++ Redistributable. Falling back blindly to
+    # openai-whisper used to replace that with a misleading "No module named 'whisper'".
     try:
         from faster_whisper import WhisperModel
-    except ImportError:
-        import whisper  # openai-whisper fallback
-
+    except Exception as fw_exc:  # ImportError, OSError (DLL load failed), ...
+        try:
+            import whisper  # optional openai-whisper fallback
+        except ImportError:
+            raise RuntimeError(f"faster-whisper could not be imported: {whisper_import_hint(fw_exc)}") from fw_exc
+        log.warning("  faster-whisper unavailable (%s); using openai-whisper", fw_exc)
         return ("openai", whisper.load_model(config.WHISPER_MODEL))
     return ("faster", WhisperModel(config.WHISPER_MODEL, device=config.WHISPER_DEVICE,
                                    compute_type=config.WHISPER_COMPUTE_TYPE))
+
+
+def whisper_import_hint(exc: BaseException) -> str:
+    """One-line explanation + fix for a faster-whisper import failure."""
+    msg = f"{type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}".strip()
+    low = msg.lower()
+    if isinstance(exc, ModuleNotFoundError) and getattr(exc, "name", "") == "faster_whisper":
+        return f"{msg} -> pip install -r requirements.txt"
+    if "dll" in low or isinstance(exc, OSError):
+        return (f"{msg} -> a native library failed to load. On Windows install the Microsoft Visual C++ "
+                f"Redistributable (x64), then `pip install --force-reinstall faster-whisper ctranslate2 "
+                f"onnxruntime av`")
+    if "numpy" in low:
+        return f"{msg} -> `pip install --upgrade --force-reinstall numpy ctranslate2 onnxruntime`"
+    return f"{msg} -> `pip install --upgrade --force-reinstall faster-whisper`"
 
 
 def whisper_words(audio: Path, prompt: str) -> list[tuple[str, float, float]]:
@@ -157,7 +179,7 @@ def time_words(text: str, audio: Path, duration: float, use_whisper: bool = True
                 return align(words, heard, duration), "whisper"
             log.warning("  Whisper heard only %d words; falling back to estimated timing", len(heard))
         except Exception as exc:  # model download blocked, no backend, decode error...
-            log.warning("  Whisper unavailable (%s); using estimated timing", str(exc).splitlines()[0][:140])
+            log.warning("  Whisper unavailable (%s); using estimated timing", str(exc).splitlines()[0][:400])
     return estimate(words, duration), "estimated"
 
 
