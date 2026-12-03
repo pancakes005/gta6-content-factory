@@ -32,7 +32,7 @@ python main.py --count 5      # one batch of 5
 | 7 | Pick gameplay from local library | `footage_selector.py` | Tag matching (folders / filenames / `tags.json`), no repeats |
 | 8 | Sync gameplay to narration | `footage_selector.py` | Fast cuts during the hook (1.4–2.2 s), 2.2–3.8 s after, covers full voice length |
 | 9 | Animated subtitles | `subtitle_generator.py` | Whisper word timestamps aligned to the script text → ASS karaoke |
-| 10 | Music + sound effects | `video_editor.py` | Mood-matched music ducked under voice, whoosh on cuts, impact, riser, glitch |
+| 10 | Sound design | `video_editor.py`, `music_provider.py` | Clean master by default (no background music); rights-approved SFX: whoosh on cuts (capped), impact, riser |
 | 11 | Render vertical MP4 | `video_editor.py` | Eased zoom/pan per shot, mood colour grade, progress bar, spec verification |
 | 12 | TikTok caption + hashtags | `script_generator.py` | Caption, disclaimer line, 6–9 hashtags, plus `.srt` |
 
@@ -130,38 +130,87 @@ How the pipeline keeps 30–45 s reads natural:
 
 ---
 
-## Your assets
+## Your assets and rights
 
-**Use only footage you recorded yourself or have permission to use.** The system never
-generates or fakes gameplay; it only cuts clips you place in `assets/gameplay/`.
+**Every asset has a rights/permission flag.** Production renders use only assets that
+`assets/licenses/sources.json` marks as approved for commercial (and, by default, monetized)
+use. Everything else is rejected: test placeholders, unregistered files, sources pending
+permission, unreviewed music. If there isn't enough authorized footage, production stops with
+a clear error and nothing is exported.
 
 ```
 assets/
-  gameplay/        your clips (.mp4 .mov .mkv .webm), any resolution, 16:9 is fine
-    night/         ← folder names become tags
-    beach_sunset_drive.mp4   ← filename words become tags
-    tags.json      ← optional explicit tags (see tags.example.json)
-  music/           background tracks; mood picked from filename words:
-                   dark / ominous · mysterious / ambient / eerie · tense / suspense · hype / trap / epic
-  sound_effects/   filename decides use: whoosh/swoosh/transition · impact/boom/hit ·
-                   riser/build · glitch/static
-  fonts/           Montserrat Black/ExtraBold, Bebas Neue (SIL OFL, bundled)
+  gameplay/
+    creators/<handle>/      creator-provided gameplay (written permission required)
+    own_recordings/         your own captures (status review_required until you approve them)
+    rockstar_trailers/      BLOCKED for production until written permission / a commercial licence
+    tags.json               optional explicit tags (see tags.example.json)
+  sound_effects/gtatown/    GTA Town CC0 sound effects
+  graphics/gtatown/         GTA Town CC BY 4.0 graphics/templates (individual asset link required)
+  music/gtatown/            each track needs its own licence review (music is off by default)
+  licenses/
+    sources.json            the rights registry (sources, licences, credits, per-file links)
+    documents/              permission letters / licence PDFs (git-ignored)
+    CREATOR_PERMISSION_TEMPLATE.md
+  fonts/                    Montserrat Black/ExtraBold, Bebas Neue (SIL OFL, bundled)
 ```
 
-Footage tags Claude can request: `night city beach car chase boat swamp police prison
-club sunset rain interior highway keys aerial money heist nature crowd`.
-Synonyms are understood (e.g. `cops`→police, `everglades`→swamp, `drone`→aerial).
+```bash
+python main.py --assets                                   # every file with its rights flag + reasons
+python main.py --ingest frame.png --source gtatown_graphics --url https://gtatown.com/<asset page>
+python main.py --check                                    # includes "PRODUCTION READY / NOT READY"
+```
 
-Each shot is center-cropped to 9:16. Clips need to be at least ~3 s long; longer clips
-(20 s+) give more variety. As a rough guide, ≥10 minutes of footage covers a 10-video
-batch without visible repeats.
+`--ingest` copies a **local** file into its source's folder and records its sha256, link and
+title. The factory never downloads anything: put only files you are entitled to use on disk.
+
+| Source | Status | Credit |
+|---|---|---|
+| GTA Town graphics/templates (CC BY 4.0) | approved, link per file required | `Credit: GTA Town, via gtatown.com - <asset link> (CC BY 4.0, ...)` |
+| GTA Town sound effects (CC0) | approved | `Credit: GTA Town, via gtatown.com` |
+| GTA Town music | per-track review | per track |
+| Rockstar trailers | **blocked_pending_permission** | - |
+| Creator gameplay | approved only with `permission_document` on disk | `Gameplay: @handle` |
+
+**Rockstar footage:** keep `rockstar_trailers` blocked until you have written permission or a
+suitable commercial licence. Then store the document in `assets/licenses/documents/`, set
+`permission_document`, and change `status`/`commercial_use`/`monetization`.
+
+**Creators:** copy `_creator_template` in `sources.json`, rename it `creator_<handle>`, store the
+signed form (see `CREATOR_PERMISSION_TEMPLATE.md`) and point `permission_document` to it. Setting
+`status` to `revoked` (or an expired `valid_until`) removes their clips from future renders. Each
+`manifest.json` lists which videos used which files.
+
+**Attribution:** captions end with the credit lines (with individual asset links); the last
+3.5 s of the video show the short credits; `captions/<batch>/<video>_credits.txt` lists every
+asset used with source, licence and link.
+
+**Music:** `FACTORY_MUSIC_PROVIDER=none` (default) exports a **clean master** (voice + licensed
+SFX). Add TikTok Commercial Music Library music when publishing. `local` uses only tracks
+individually approved in the registry; a licensed music service can be added as a new
+provider in `src/music_provider.py`.
+
+**Licensed overlay:** `FACTORY_OVERLAY=assets/graphics/gtatown/<file>.png` (transparent PNG,
+scaled to 1080×1920) is composited under the subtitles; it must be approved in the registry.
+
+Footage tags Claude can request: `night city beach car chase boat swamp police prison
+club sunset rain interior highway keys aerial money heist nature crowd`. Tags come from folder
+names, file names and `tags.json`; synonyms are understood (e.g. `cops`→police).
+Each shot is center-cropped to 9:16. As a rough guide, ≥10 minutes of authorized footage covers
+a 10-video batch without visible repeats (minimum for production: `FACTORY_MIN_AUTHORIZED_CLIPS`,
+`FACTORY_MIN_AUTHORIZED_SECONDS`).
+
+The registry enforces what you record; it can't verify a licence or recognise footage by its
+content. Never put a file in a folder whose source doesn't cover it.
 
 ---
 
 ## Testing without keys or footage
 
-Everything works offline in **mock mode**, which kicks in automatically when keys are
-missing (or force it with `--mock`):
+Everything works offline in **test (mock) mode**: forced with `--mock`, or automatic when
+Claude credentials or the ElevenLabs key are missing (`--mock-voice` is a test run too). Test
+batches are **isolated**: they go to `output/test/` (never `output/videos/`) and every frame
+is stamped `TEST RENDER - NOT FOR PUBLISHING`.
 
 | Missing | Fallback |
 |---|---|
@@ -169,10 +218,11 @@ missing (or force it with `--mock`):
 | ElevenLabs key | espeak-ng robotic voice. Useful for checking timing only. Without espeak-ng: a **silent** placeholder track, flagged as `⚠ NO VOICEOVER` in the log, summary and `manifest.json` (`FACTORY_ALLOW_SILENT_VOICE=false` makes it an error instead) |
 | Whisper model / backend | Estimated word timing from syllables + punctuation pauses |
 | Gameplay footage | Auto-generated abstract placeholders stamped **"SAMPLE PLACEHOLDER - NOT GAMEPLAY"** |
-| Music / SFX | Procedurally synthesized, royalty-free samples |
+| SFX | Noise-based test sound effects in `_samples/` (no tones). No music in test or production by default |
 
-Placeholders live in `_samples/` sub-folders and are **ignored automatically as soon as
-you add real files**. Create them manually with `python main.py --make-samples`.
+Placeholders live in `_samples/` sub-folders, are flagged `test_only` and are **never used in
+production**. Test runs create them when needed, or run `python main.py --make-samples`.
+Unit tests: `python -m unittest discover -s tests -v`.
 
 Mock scripts are for pipeline testing. Review them before posting anything.
 
@@ -206,7 +256,9 @@ output/
   scripts/<batch_id>/01_….json / .txt     ← full script, hook, mood, tags, word count
   scripts/<batch_id>/_ideas_ranked.json   ← every brainstormed idea + viral score
   scripts/_history.json                   ← all past scripts (duplicate guard)
-  captions/<batch_id>/01_….txt / .srt     ← TikTok caption + hashtags, subtitle file
+  captions/<batch_id>/01_….txt / .srt     ← TikTok caption + hashtags + credits, subtitle file
+  captions/<batch_id>/01_…_credits.txt    ← every asset used: source, status, licence, link
+  test/{videos,scripts,captions}/<batch_id>/  ← TEST / mock renders (isolated, never published)
   batches/<batch_id>.json                 ← resumable batch state
   logs/run_<timestamp>.log                ← full debug log of each run
 ```

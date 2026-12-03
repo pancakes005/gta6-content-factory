@@ -351,12 +351,15 @@ def normalise_script(script: dict) -> dict:
     return script
 
 
-def build_caption(script: dict) -> str:
+def build_caption(script: dict, credits: list[str] | None = None) -> str:
     caption = script["caption"].strip()
-    return (f"{caption}\n\n"
+    text = (f"{caption}\n\n"
             f"⚠️ Fan theory / speculation - not confirmed by Rockstar Games.\n"
             f"What do you think? 👇\n\n"
             f"{' '.join(script['hashtags'])}\n")
+    if credits:   # attribution for licensed assets (e.g. GTA Town, CC BY 4.0) incl. asset links
+        text += "\n" + "\n".join(credits) + "\n"
+    return text
 
 
 # --------------------------------------------------------------------------

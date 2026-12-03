@@ -9,7 +9,9 @@ Examples
   python main.py --resume batch_20261203_101500
   python main.py --list              # show batches and their status
   python main.py --check             # check tools, keys and assets
-  python main.py --make-samples      # create placeholder footage/music/sfx for testing
+  python main.py --make-samples      # create placeholder footage/sfx (TEST runs only)
+  python main.py --assets            # every asset with its rights/permission flag
+  python main.py --ingest FILE --source gtatown_graphics --url https://gtatown.com/...
   python main.py --count 3 --mock    # force offline mock mode (no API calls)
   python main.py --list-voices       # find a young American male voice in your account
   python main.py --list-voices library   # ...or in the public ElevenLabs Voice Library
@@ -35,12 +37,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="resume an interrupted batch (default: most recent unfinished)")
     p.add_argument("--list", action="store_true", help="list batches")
     p.add_argument("--check", action="store_true", help="check environment and exit")
-    p.add_argument("--make-samples", action="store_true", help="generate placeholder test assets")
+    p.add_argument("--make-samples", action="store_true", help="generate placeholder TEST assets")
+    p.add_argument("--assets", action="store_true", help="list every asset with its rights/permission flag")
+    p.add_argument("--ingest", metavar="FILE", help="add a local licensed file to the rights registry")
+    p.add_argument("--source", metavar="ID", help="with --ingest: source id from assets/licenses/sources.json")
+    p.add_argument("--url", metavar="URL", help="with --ingest: individual asset page (required for GTA Town graphics)")
+    p.add_argument("--title", metavar="TITLE", help="with --ingest: asset title")
     p.add_argument("--list-voices", nargs="?", const="account", choices=["account", "library"],
                    help="list ElevenLabs voices ranked for 'young American male, conversational'")
     p.add_argument("--voice-sample", nargs="?", const="", metavar="TEXT",
                    help="render a short voice sample to output/voice_samples/ (optional custom text)")
-    p.add_argument("--mock", action="store_true", help="offline mode: mock scripts + offline voice")
+    p.add_argument("--mock", action="store_true",
+                   help="offline TEST mode: mock scripts + offline voice, output isolated in output/test/")
     p.add_argument("--mock-voice", action="store_true", help="use the offline voice even if ElevenLabs is configured")
     p.add_argument("--no-whisper", action="store_true", help="skip Whisper, estimate subtitle timing")
     p.add_argument("--seed", type=int, help="random seed (footage/music choice)")
@@ -94,14 +102,117 @@ def environment_report() -> bool:
         ok &= bool(config.VOICE_ID)
     print(f"  Voice settings    model={config.ELEVENLABS_MODEL_ID} stability={config.ELEVENLABS_STABILITY} "
           f"similarity={config.ELEVENLABS_SIMILARITY} style={config.ELEVENLABS_STYLE} speed={config.ELEVENLABS_SPEED}")
-    lib = FootageLibrary().scan()
-    kind = "PLACEHOLDER samples" if lib.using_samples else "your clips"
-    print(f"  Gameplay          {len(lib.clips)} clips ({kind}), {lib.total_seconds:.0f}s")
-    from src.video_editor import _audio_files
-    print(f"  Music             {len(_audio_files(config.MUSIC_DIR))} tracks")
-    print(f"  Sound effects     {len(_audio_files(config.SFX_DIR))} files")
     print(f"  Fonts             {', '.join(p.name for p in config.FONTS_DIR.glob('*.otf')) or 'none'}")
+    rights_report()
     return ok
+
+
+def rights_report() -> bool:
+    """Production readiness from the rights registry. Returns True if production can run."""
+    from src.asset_registry import get_registry
+    from src.footage_selector import FootageLibrary
+
+    reg = get_registry(reload=True)
+    print(f"\nRights registry   {config.SOURCES_FILE.relative_to(config.ROOT)}"
+          f"{'' if reg.loaded else '  (MISSING - every asset counts as unregistered)'}")
+    for p in reg.problems():
+        print(f"  ! {p}")
+    for sid, src in reg.sources.items():
+        print(f"  source {sid:<20} {src.get('status', '?'):<27} {src.get('license', '')}")
+    print(f"  mode              {'MONETIZED' if config.MONETIZED else 'non-monetized'} production "
+          f"(FACTORY_MONETIZED)")
+    for kind in ("gameplay", "sfx", "music", "graphics"):
+        rows = reg.scan(kind)
+        okn = sum(r.production_ok for r in rows)
+        test = sum(r.status == "test_only" for r in rows)
+        print(f"  {kind:<17} {okn} approved for production, {len(rows) - okn - test} not authorized, "
+              f"{test} test-only placeholders")
+    lib = FootageLibrary(production=True).scan()
+    problem = lib.production_problem()
+    print(f"  music provider    {config.MUSIC_PROVIDER}"
+          f"{' (clean master, no background music)' if config.MUSIC_PROVIDER == 'none' else ''}")
+    if config.OVERLAY_GRAPHIC:
+        g = config.ROOT / config.OVERLAY_GRAPHIC
+        r = reg.rights(g, "graphics")
+        print(f"  overlay           {r.rel}: {'approved' if r.production_ok else 'NOT AUTHORIZED - ' + '; '.join(r.reasons)}")
+    keys = config.has_anthropic_credentials() and config.has_elevenlabs_key() and bool(config.VOICE_ID)
+    print(f"  PRODUCTION        {'READY' if not problem and keys else 'NOT READY'}")
+    if problem:
+        print(f"    - {problem}")
+    if not keys:
+        print("    - production needs Claude credentials, ELEVENLABS_API_KEY and FACTORY_VOICE_ID "
+              "(otherwise batches run as isolated TEST renders)")
+    print("  Details per file: python main.py --assets")
+    return not problem and keys
+
+
+def assets_command() -> int:
+    from src.asset_registry import get_registry
+
+    reg = get_registry(reload=True)
+    any_rows = False
+    for kind in ("gameplay", "sfx", "music", "graphics"):
+        rows = reg.scan(kind)
+        if not rows:
+            continue
+        any_rows = True
+        print(f"\n{kind.upper()}")
+        for r in rows:
+            flag = "OK  " if r.production_ok else ("TEST" if r.status == "test_only" else "NO  ")
+            print(f"  {flag} {r.rel}")
+            print(f"       source={r.source_id} status={r.status} license={r.license or '-'}"
+                  f"{' url=' + r.asset_url if r.asset_url else ''}")
+            for why in r.reasons:
+                print(f"       - {why}")
+    if not any_rows:
+        print("No asset files found under assets/.")
+    return 0
+
+
+def ingest_command(file: str, source_id: str, url: str | None, title: str | None) -> int:
+    """Copy a LOCAL file into its source's folder and record it (sha256, link) in the registry."""
+    import datetime as _dt
+    import shutil
+    from pathlib import Path
+
+    from src.asset_registry import KIND_DIRS, file_sha256, get_registry, rel_key
+    from src.utils import unique_path
+
+    reg = get_registry(reload=True)
+    src = reg.sources.get(source_id)
+    if not src:
+        log.error("Unknown source %r. Sources: %s", source_id, ", ".join(reg.sources))
+        return 2
+    f = Path(file).expanduser()
+    if not f.is_file():
+        log.error("File not found: %s", f)
+        return 2
+    kind = (src.get("kinds") or ["gameplay"])[0]
+    if f.suffix.lower() not in KIND_DIRS[kind][1]:
+        log.error("%s is not a supported %s file type (%s)", f.name, kind, ", ".join(sorted(KIND_DIRS[kind][1])))
+        return 2
+    folder = config.ROOT / src["folders"][0]
+    folder.mkdir(parents=True, exist_ok=True)
+    if f.resolve().is_relative_to(folder.resolve()):
+        dest = f.resolve()
+    else:
+        dest = unique_path(folder / f.name)
+        shutil.copy2(f, dest)
+    entry = {"source": source_id, "sha256": file_sha256(dest), "added": _dt.date.today().isoformat()}
+    if url:
+        entry["url"] = url
+    if title:
+        entry["title"] = title
+    reg.add_asset(rel_key(dest), entry)
+    r = get_registry(reload=True).rights(dest, kind)
+    print(f"Ingested {rel_key(dest)} -> source {source_id}")
+    print(f"  production: {'APPROVED' if r.production_ok else 'NOT AUTHORIZED'}")
+    for why in r.reasons:
+        print(f"  - {why}")
+    if src.get("per_asset_review"):
+        print("  This source needs a per-file licence review: edit the file's entry in "
+              "assets/licenses/sources.json (status, license, license_url, commercial_use, monetization).")
+    return 0
 
 
 def list_voices_command(source: str) -> int:
@@ -171,13 +282,22 @@ def main(argv: list[str] | None = None) -> int:
         if not rows:
             print("No batches yet.")
         for r in rows:
-            print(f"{r['id']:<28} {r['status']:<9} {r['done']}/{r['count']} done, {r['failed']} failed"
-                  f"{'  [mock]' if r['mock'] else ''}  (updated {r['updated']})")
+            print(f"{r['id']:<28} {r['mode']:<10} {r['status']:<9} {r['done']}/{r['count']} done, "
+                  f"{r['failed']} failed  (updated {r['updated']})")
         return 0
 
     if args.make_samples:
         ensure_samples(force=False)
         return 0
+
+    if args.assets:
+        return assets_command()
+
+    if args.ingest:
+        if not args.source:
+            log.error("--ingest needs --source ID (see assets/licenses/sources.json)")
+            return 2
+        return ingest_command(args.ingest, args.source, args.url, args.title)
 
     if args.list_voices:
         return list_voices_command(args.list_voices)
@@ -192,19 +312,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.count is not None and not 1 <= args.count <= 20:
         log.error("--count must be between 1 and 20 (recommended 5-10).")
         return 2
-
-    # Footage: if the library is completely empty, create labelled placeholders so the
-    # pipeline can still be tested end-to-end.
-    if not FootageLibrary().scan().clips:
-        log.warning("No gameplay footage in %s - generating labelled PLACEHOLDER clips for testing.",
-                    config.GAMEPLAY_DIR)
-        ensure_samples()
-    else:
-        from src.video_editor import _audio_files
-        if not _audio_files(config.MUSIC_DIR) or not _audio_files(config.SFX_DIR):
-            log.info("Music or SFX library empty - generating royalty-free synthesized samples.")
-            from src.sample_assets import make_sample_audio
-            make_sample_audio()
 
     try:
         if args.resume:
@@ -237,6 +344,23 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             seed = args.seed if args.seed is not None else random.randrange(1_000_000)
             state = BatchState.create(args.count, llm_mock, voice_mock, seed)
+            if state.production:
+                log.info("PRODUCTION batch: Claude %s + ElevenLabs voice + rights-approved assets only.",
+                         config.CLAUDE_MODEL)
+            else:
+                log.warning("TEST batch (%s): output goes to %s, never to output/videos.",
+                            "--mock" if (args.mock or config.FORCE_MOCK) else "no Claude/ElevenLabs credentials",
+                            config.TEST_OUTPUT_DIR)
+
+        if not state.production:
+            # Test runs only: labelled placeholders so the pipeline can be tested end-to-end.
+            if not FootageLibrary().scan().clips:
+                log.warning("No gameplay footage in %s - generating labelled PLACEHOLDER clips (test only).",
+                            config.GAMEPLAY_DIR)
+                ensure_samples()
+            else:
+                from src.sample_assets import make_sample_audio
+                make_sample_audio()   # noise-based test SFX; also removes the old beep files
 
         runner = BatchRunner(state, keep_work=args.keep_work or config.KEEP_WORK_FILES,
                              use_whisper=not args.no_whisper)
@@ -245,7 +369,8 @@ def main(argv: list[str] | None = None) -> int:
         log.warning("\nInterrupted. Progress is saved - run `python main.py --resume` to continue.")
         return 130
     except FatalError as exc:
-        log.error("FATAL: %s\nProgress is saved - fix the problem and run `python main.py --resume`.", exc)
+        log.error("FATAL: %s\nNothing unauthorized was exported. Fix the problem, then run again "
+                  "(`python main.py --resume` continues a batch that had started).", exc)
         return 1
     except FactoryError as exc:
         log.error("ERROR: %s", exc)
@@ -255,7 +380,9 @@ def main(argv: list[str] | None = None) -> int:
     done = [v for v in vids if v["status"] == "done"]
     failed = [v for v in vids if v["status"] != "done"]
     print()
-    print(f"━━ Batch {result['batch_id']}: {len(done)}/{len(vids)} videos complete ━━")
+    vdir, sdir, cdir = state.output_dirs()
+    print(f"━━ {'PRODUCTION' if state.production else 'TEST'} batch {result['batch_id']}: "
+          f"{len(done)}/{len(vids)} videos complete ━━")
     silent = 0
     for v in done:
         no_voice = (v["stages"].get("voice") or {}).get("engine") == "silent"
@@ -263,9 +390,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  ✓ {v['outputs']['video']}{'   ⚠ NO VOICEOVER (silent test track)' if no_voice else ''}")
     for v in failed:
         print(f"  ✗ {v['idea']['title']}: {v['error']}")
-    print(f"  Videos:   {config.VIDEOS_DIR / result['batch_id']}")
-    print(f"  Scripts:  {config.SCRIPTS_DIR / result['batch_id']}")
-    print(f"  Captions: {config.CAPTIONS_DIR / result['batch_id']}")
+    print(f"  Videos:   {vdir}")
+    print(f"  Scripts:  {sdir}")
+    print(f"  Captions: {cdir}   (captions include the required credits; *_credits.txt lists every asset)")
+    if not state.production:
+        print("  ⚠ TEST renders - stamped 'TEST RENDER', not for publishing.")
     if silent:
         print(f"  ⚠ {silent} video(s) have no voiceover: espeak-ng was not found and no ElevenLabs voice was used.")
     if failed:

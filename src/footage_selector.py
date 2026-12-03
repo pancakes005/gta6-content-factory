@@ -39,6 +39,7 @@ class Clip:
     height: int
     tags: list[str] = field(default_factory=list)
     sample: bool = False
+    source: str | None = None        # rights-registry source id
 
 
 @dataclass
@@ -49,6 +50,7 @@ class Shot:
     zoom: str          # "in" | "out" | "pan_l" | "pan_r"
     flash: bool        # white flash on the cut
     cut_time: float    # where this shot begins on the final timeline
+    source: str | None = None   # rights-registry source id (provenance for credits/manifest)
 
 
 def _tags_from_path(rel: Path) -> set[str]:
@@ -62,11 +64,20 @@ def _tags_from_path(rel: Path) -> set[str]:
 
 
 class FootageLibrary:
-    def __init__(self, root: Path = config.GAMEPLAY_DIR) -> None:
+    """production=True keeps ONLY clips the rights registry approves for production
+    (never placeholders, never blocked/unreviewed sources). production=False (test/mock
+    runs) keeps the old behaviour: real clips, or labelled placeholders if there are none."""
+
+    def __init__(self, root: Path = config.GAMEPLAY_DIR, production: bool = False) -> None:
         self.root = root
+        self.production = production
         self.clips: list[Clip] = []
+        self.rejected: list[tuple[str, list[str]]] = []   # (relative path, reasons) - production only
 
     def scan(self) -> "FootageLibrary":
+        from src.asset_registry import get_registry
+
+        registry = get_registry()
         cache_path = self.root / CACHE_FILE
         cache: dict = read_json(cache_path, default={}) or {}
         explicit: dict = read_json(self.root / "tags.json", default={}) or {}
@@ -92,16 +103,35 @@ class FootageLibrary:
             tags = _tags_from_path(rel)
             for t in explicit.get(f.name, []) + explicit.get(str(rel), []):
                 tags.add(TAG_SYNONYMS.get(t.lower(), t.lower()))
+            rights = registry.rights(f, "gameplay")
+            if self.production and not rights.production_ok:
+                self.rejected.append((rights.rel, rights.reasons))
+                continue
             clips.append(Clip(path=str(f), duration=meta["duration"], width=meta["width"],
                               height=meta["height"], tags=sorted(tags),
-                              sample=config.SAMPLE_SUBDIR in rel.parts))
+                              sample=config.SAMPLE_SUBDIR in rel.parts, source=rights.source_id))
         if new_cache != cache:
             write_json(cache_path, new_cache)
 
         real = [c for c in clips if not c.sample]
-        # Placeholder samples are only used when no real footage exists.
-        self.clips = real if real else clips
+        # Test runs: placeholder samples only when no real footage exists. Production: never.
+        self.clips = real if (real or self.production) else clips
         return self
+
+    def production_problem(self) -> str | None:
+        """Why the authorized library is too small for production, or None."""
+        n, secs = len(self.clips), self.total_seconds
+        if n >= config.MIN_AUTHORIZED_CLIPS and secs >= config.MIN_AUTHORIZED_FOOTAGE_SECONDS:
+            return None
+        reasons: dict[str, int] = {}
+        for _, rs in self.rejected:
+            key = rs[0].split(":")[0] if rs else "?"
+            reasons[key] = reasons.get(key, 0) + 1
+        why = ", ".join(f"{k}: {v}" for k, v in sorted(reasons.items())) or "no files found"
+        return (f"Not enough AUTHORIZED gameplay for production: {n} clip(s), {secs:.0f}s "
+                f"(need >= {config.MIN_AUTHORIZED_CLIPS} clips and >= {config.MIN_AUTHORIZED_FOOTAGE_SECONDS:.0f}s). "
+                f"Rejected files - {why}. Placeholders and unapproved sources are never used in production. "
+                f"Add approved footage (see `python main.py --assets`), or test with --mock.")
 
     @property
     def using_samples(self) -> bool:
@@ -186,7 +216,8 @@ class FootageSelector:
             clip, start = chosen
             shots.append(Shot(path=clip.path, start=start, duration=dur,
                               zoom=zooms[len(shots) % len(zooms)] if len(shots) else "in",
-                              flash=len(shots) > 0 and len(shots) % 3 == 0, cut_time=round(t, 3)))
+                              flash=len(shots) > 0 and len(shots) % 3 == 0, cut_time=round(t, 3),
+                              source=clip.source))
             self.usage.setdefault(clip.path, []).append((start, start + dur))
             last_path = clip.path
             t += dur

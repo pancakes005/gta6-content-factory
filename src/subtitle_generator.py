@@ -323,3 +323,41 @@ def generate_subtitles(*, narration: str, hook: str, title: str, highlight: list
     write_json(work_dir / "word_timings.json", [asdict(w) for w in words])
     return {"ass": str(ass), "srt": str(srt), "method": method, "words": len(words),
             "first_word_at": round(words[0].start, 3) if words else None}
+
+
+def build_overlay_ass(out_path: Path, *, duration: float, credits: list[str],
+                      test_label: str | None = None) -> Path:
+    """Second subtitle layer rendered at compose time (after footage/SFX are known):
+
+    * on-screen credits (short form, e.g. "Credit: GTA Town, via gtatown.com") during the
+      last few seconds - full credits with individual asset links go in the caption;
+    * a "TEST RENDER" stamp for test/mock renders, which must never be published.
+    """
+    header = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {config.WIDTH}
+PlayResY: {config.HEIGHT}
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Credit,Montserrat ExtraBold,30,&H1AFFFFFF,&H1AFFFFFF,&H64000000,&H00000000,0,0,0,0,100,100,1,0,1,3,0,8,60,60,0,1
+Style: Test,Montserrat Black,44,{_bgr("FFFFFF")},{_bgr("FFFFFF")},{_bgr("C40000")},&H00000000,0,0,0,0,100,100,2,0,3,14,0,8,40,40,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    lines: list[str] = []
+    if test_label:
+        lines.append(f"Dialogue: 5,{_ass_time(0)},{_ass_time(duration)},Test,,0,0,0,,"
+                     f"{{\\pos(540,130)}}{re.sub(r'[{}]', '', test_label)}")
+    if credits and config.ONSCREEN_CREDITS:
+        start = max(0.0, duration - config.CREDIT_SECONDS)
+        shown = credits[:3] + ([f"+ {len(credits) - 3} more credits in the caption"] if len(credits) > 3 else [])
+        text = "\\N".join(re.sub(r"[{}]", "", c) for c in shown)
+        lines.append(f"Dialogue: 4,{_ass_time(start)},{_ass_time(duration)},Credit,,0,0,0,,"
+                     f"{{\\pos(540,300)\\fad(250,0)}}{text}")
+    atomic_write_text(out_path, header + "\n".join(lines) + "\n")
+    return out_path

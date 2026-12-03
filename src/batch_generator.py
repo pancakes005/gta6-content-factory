@@ -17,12 +17,13 @@ from pathlib import Path
 from tqdm import tqdm
 
 import config
+from src.asset_registry import collect_credits, get_registry, rights_for_render
 from src.footage_selector import FootageLibrary, FootageSelector, plan_to_dicts
 from src.script_generator import ScriptGenerator, build_caption, narration_text
-from src.subtitle_generator import generate_subtitles, script_words
+from src.subtitle_generator import build_overlay_ass, generate_subtitles, script_words
 from src.utils import (FactoryError, FatalError, atomic_write_text, log, read_json, safe_move,
                        slugify, unique_path, write_json)
-from src.video_editor import compose_final, extract_cover, render_shots, verify_output
+from src.video_editor import compose_final, extract_cover, plan_audio, render_shots, verify_output
 from src.voice_generator import generate_voice, script_tts_text
 
 STAGES = ["script", "voice", "subtitles", "footage", "render", "caption"]
@@ -43,6 +44,28 @@ class BatchState:
     def path(self) -> Path:
         return config.BATCHES_DIR / f"{self.id}.json"
 
+    @property
+    def mode(self) -> str:
+        """"production" (real Claude + ElevenLabs + approved assets only) or "test".
+        Batches created before modes existed are classified from their mock flags."""
+        m = self.data.get("mode")
+        if m not in ("production", "test"):
+            m = "test" if (self.data.get("llm_mock") or self.data.get("voice_mock")) else "production"
+            self.data["mode"] = m
+        return m
+
+    @property
+    def production(self) -> bool:
+        return self.mode == "production"
+
+    def output_dirs(self) -> tuple[Path, Path, Path]:
+        """(videos, scripts, captions) for this batch. Test renders never touch output/videos."""
+        if self.production:
+            base = (config.VIDEOS_DIR, config.SCRIPTS_DIR, config.CAPTIONS_DIR)
+        else:
+            base = (config.TEST_VIDEOS_DIR, config.TEST_SCRIPTS_DIR, config.TEST_CAPTIONS_DIR)
+        return tuple(d / self.id for d in base)  # type: ignore[return-value]
+
     def save(self) -> None:
         self.data["updated"] = dt.datetime.now().isoformat(timespec="seconds")
         write_json(self.path, self.data)
@@ -52,11 +75,14 @@ class BatchState:
         stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
         batch_id = f"batch_{stamp}"
         n = 2
-        while (config.BATCHES_DIR / f"{batch_id}.json").exists() or (config.VIDEOS_DIR / batch_id).exists():
+        while ((config.BATCHES_DIR / f"{batch_id}.json").exists() or (config.VIDEOS_DIR / batch_id).exists()
+               or (config.TEST_VIDEOS_DIR / batch_id).exists()):
             batch_id = f"batch_{stamp}_{n}"
             n += 1
         return cls({"batch_id": batch_id, "created": dt.datetime.now().isoformat(timespec="seconds"),
                     "count": count, "llm_mock": llm_mock, "voice_mock": voice_mock, "seed": seed,
+                    "mode": "test" if (llm_mock or voice_mock) else "production",
+                    "monetized": config.MONETIZED,
                     "status": "planning", "ideas_ranked": [], "videos": []})
 
     @classmethod
@@ -85,7 +111,8 @@ class BatchState:
                 out.append({"id": d["batch_id"], "status": d.get("status"), "count": d.get("count"),
                             "done": sum(v["status"] == "done" for v in vids),
                             "failed": sum(v["status"] == "failed" for v in vids),
-                            "mock": d.get("llm_mock"), "updated": d.get("updated")})
+                            "mock": d.get("llm_mock"), "updated": d.get("updated"),
+                            "mode": BatchState(d).mode})
         return out
 
 
@@ -120,18 +147,29 @@ class BatchRunner:
         self.keep_work = keep_work
         self.use_whisper = use_whisper
         self.rng = random.Random(state.data["seed"])
+        self.production = state.production
+        get_registry(reload=True)
+        self.library = FootageLibrary(production=self.production).scan()
+        if self.production:
+            problem = self.library.production_problem()
+            if problem:
+                raise FatalError(problem)
+            for rel, reasons in self.library.rejected:
+                log.debug("  not authorized for production: %s (%s)", rel, "; ".join(reasons))
+            log.info("PRODUCTION batch (%s): only rights-approved assets are used.",
+                     "monetized" if config.MONETIZED else "non-monetized")
+        else:
+            log.warning("⚠  TEST batch: output is isolated in %s and stamped TEST RENDER - not for publishing.",
+                        config.TEST_OUTPUT_DIR)
+            if self.library.using_samples:
+                log.warning("⚠  Using PLACEHOLDER sample footage (test only).")
+        self.graphic = self._resolve_graphic()
         self.scripts = ScriptGenerator(mock=state.data["llm_mock"], seed=state.data["seed"])
-        self.library = FootageLibrary().scan()
         self.selector = FootageSelector(self.library, seed=state.data["seed"])
-        if self.library.using_samples:
-            log.warning("⚠  Using PLACEHOLDER sample footage. Add your own licensed gameplay to "
-                        "assets/gameplay/ for real videos.")
         log.info("Footage library: %d clips, %.0f s total", len(self.library.clips), self.library.total_seconds)
 
         bid = state.id
-        self.video_dir = config.VIDEOS_DIR / bid
-        self.script_dir = config.SCRIPTS_DIR / bid
-        self.caption_dir = config.CAPTIONS_DIR / bid
+        self.video_dir, self.script_dir, self.caption_dir = state.output_dirs()
         self.work_root = config.WORK_DIR / bid
         for d in (self.video_dir, self.script_dir, self.caption_dir, self.work_root):
             d.mkdir(parents=True, exist_ok=True)
@@ -248,7 +286,12 @@ class BatchRunner:
         script, text = s["script"]["data"], s["script"]["narration"]
 
         # 6. Voice --------------------------------------------------------
+        if self.production and s["voice"] and s["voice"].get("engine") != "elevenlabs":
+            s["voice"] = None   # a test voice must never end up in a production video
         if not s["voice"] or not Path(s["voice"]["path"]).exists():
+            if self.production and not config.has_elevenlabs_key():
+                raise FatalError("Production batch needs ELEVENLABS_API_KEY (no offline/test voice in production). "
+                                 "Add it to .env and --resume, or start a --mock test batch.")
             s["voice"] = generate_voice(text, work, mock=st.data["voice_mock"],
                                         tts_text=script_tts_text(script))
             s["subtitles"] = s["render"] = None  # dependent stages must follow new audio
@@ -256,6 +299,8 @@ class BatchRunner:
             log.info("%s voice ✓ %s%s, %.1fs", label, s["voice"]["engine"],
                      f" ({s['voice']['voice_id']}, speed {s['voice']['speed']})" if s["voice"].get("voice_id") else "",
                      s["voice"]["duration"])
+        if self.production and s["voice"]["engine"] != "elevenlabs":
+            raise FatalError(f"Production voice must come from ElevenLabs, got {s['voice']['engine']!r}.")
         if s["voice"]["engine"] == "silent":
             log.warning("%s voice ⚠ SILENT placeholder track - this video has NO voiceover (test only)", label)
         voice_dur = s["voice"]["duration"]
@@ -274,6 +319,9 @@ class BatchRunner:
                      s["subtitles"]["words"], s["subtitles"]["method"], s["subtitles"]["first_word_at"] or 0)
 
         # 7-8. Footage selection + sync -----------------------------------
+        if s["footage"] and not self._shots_usable(s["footage"]["shots"]):
+            log.warning("%s planned footage is no longer authorized/available - re-planning shots", label)
+            s["footage"] = None
         if not s["footage"] or abs(s["footage"]["duration"] - duration) > 0.01:
             shots = self.selector.plan(script["footage_tags"], duration)
             s["footage"] = {"duration": duration, "shots": plan_to_dicts(shots)}
@@ -292,15 +340,28 @@ class BatchRunner:
             outro_start = timings[n_before]["start"] if len(timings) > n_before else None
             tmp_out = work / "final.mp4"
             tmp_out.unlink(missing_ok=True)
+            audio = plan_audio(duration=duration, mood=script["mood"], cut_times=[x["cut_time"] for x in shots],
+                               outro_start=outro_start, rng=self.rng, production=self.production)
+            used = rights_for_render(shots, audio, self.graphic)
+            blocked = [r for r in used if not r.production_ok]
+            if self.production and blocked:   # defence in depth: never render unauthorized assets
+                raise FatalError("Unauthorized asset(s) in a production render: " + "; ".join(
+                    f"{r.rel} ({r.reasons[0]})" for r in blocked[:5]))
+            overlay = build_overlay_ass(Path(s["subtitles"]["ass"]).parent / "overlay.ass", duration=duration,
+                                        credits=collect_credits(used, short=True),
+                                        test_label=None if self.production else "TEST RENDER - NOT FOR PUBLISHING")
             mix = compose_final(body=body, voice=Path(s["voice"]["path"]),
-                                subtitles=Path(s["subtitles"]["ass"]), duration=duration,
-                                mood=script["mood"], cut_times=[x["cut_time"] for x in shots],
-                                outro_start=outro_start, out_path=tmp_out, rng=self.rng, label=label)
+                                subtitles=Path(s["subtitles"]["ass"]), duration=duration, audio=audio,
+                                out_path=tmp_out, label=label, overlay_ass=overlay, graphic=self.graphic)
             meta = verify_output(tmp_out)
             final = safe_move(tmp_out, self.video_dir / f"{v['slug']}.mp4")   # never overwrites
             cover = unique_path(final.with_name(final.stem + "_cover.jpg"))
             extract_cover(final, cover)
-            s["render"] = {"video": str(final), "cover": str(cover), **meta, **mix}
+            s["render"] = {"video": str(final), "cover": str(cover), **meta, **mix,
+                           "mode": st.mode, "credits": collect_credits(used),
+                           "assets": [{"path": r.rel, "kind": r.kind, "source": r.source_id, "status": r.status,
+                                       "license": r.license, "url": r.asset_url,
+                                       "production_ok": r.production_ok} for r in used]}
             st.save()
             log.info("%s render ✓ %dx%d %.0ffps %.1fs %.1fMB (music: %s, %d sfx cues)", label,
                      meta["width"], meta["height"], meta["fps"], meta["duration"], meta["size_mb"],
@@ -308,17 +369,53 @@ class BatchRunner:
 
         # 12. Caption + hashtags ------------------------------------------
         if not s["caption"]:
-            caption = build_caption(script)
+            credits = s["render"].get("credits", [])
+            caption = build_caption(script, credits)
             cpath = unique_path(self.caption_dir / f"{v['slug']}.txt")
             atomic_write_text(cpath, caption)
+            credits_file = unique_path(self.caption_dir / f"{v['slug']}_credits.txt")
+            atomic_write_text(credits_file, self._credits_report(s["render"]))
             srt = unique_path(self.caption_dir / f"{v['slug']}.srt")
             shutil.copyfile(s["subtitles"]["srt"], srt)
-            s["caption"] = {"path": str(cpath), "srt": str(srt), "text": caption}
+            s["caption"] = {"path": str(cpath), "srt": str(srt), "text": caption, "credits": str(credits_file)}
             st.save()
             log.info("%s caption ✓ %s", label, " ".join(script["hashtags"]))
 
         v["outputs"] = {"video": s["render"]["video"], "cover": s["render"]["cover"],
                         "caption": s["caption"]["path"], "script": s["script"]["json"]}
+
+    # ---------------------------------------------------------------------
+    def _resolve_graphic(self) -> Path | None:
+        """Optional licensed overlay/template (FACTORY_OVERLAY). Production: must be approved."""
+        if not config.OVERLAY_GRAPHIC:
+            return None
+        g = Path(config.OVERLAY_GRAPHIC)
+        g = g if g.is_absolute() else config.ROOT / g
+        if not g.is_file():
+            raise FatalError(f"FACTORY_OVERLAY file not found: {g}")
+        r = get_registry().rights(g, "graphics")
+        if self.production and not r.production_ok:
+            raise FatalError(f"FACTORY_OVERLAY {r.rel} is not authorized for production: {'; '.join(r.reasons)}")
+        log.info("Overlay graphic: %s (%s)", r.rel, r.license or r.status)
+        return g
+
+    def _shots_usable(self, shots: list[dict]) -> bool:
+        if not all(Path(x["path"]).exists() for x in shots):
+            return False
+        if not self.production:
+            return True
+        reg = get_registry()
+        return all(reg.rights(x["path"], "gameplay").production_ok for x in shots)
+
+    @staticmethod
+    def _credits_report(render: dict) -> str:
+        lines = ["CREDITS (paste into the post if the caption is shortened)", ""]
+        lines += render.get("credits") or ["(no third-party assets requiring credit)"]
+        lines += ["", f"ASSETS USED ({render.get('mode', '?')} render)"]
+        for a in render.get("assets", []):
+            lines.append(f"- [{a['kind']}] {a['path']} | source={a['source']} | status={a['status']} | "
+                         f"license={a['license'] or '-'} | url={a['url'] or '-'}")
+        return "\n".join(lines) + "\n"
 
     # ---------------------------------------------------------------------
     def _write_manifest(self) -> None:
@@ -333,7 +430,9 @@ class BatchRunner:
                          "duration": r.get("duration"),
                          "voice_engine": (v["stages"].get("voice") or {}).get("engine"),
                          "video": v["outputs"].get("video"),
-                         "caption_file": v["outputs"].get("caption"), "error": v["error"]})
+                         "caption_file": v["outputs"].get("caption"), "error": v["error"],
+                         "credits": r.get("credits", []), "assets": r.get("assets", [])})
         write_json(self.video_dir / "manifest.json",
-                   {"batch_id": st["batch_id"], "status": st["status"], "llm_mock": st["llm_mock"],
+                   {"batch_id": st["batch_id"], "status": st["status"], "mode": self.state.mode,
+                    "monetized": st.get("monetized", config.MONETIZED), "llm_mock": st["llm_mock"],
                     "voice_mock": st["voice_mock"], "videos": rows})

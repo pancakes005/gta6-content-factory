@@ -11,12 +11,15 @@ output/voice_samples/*
 output/batches/
 output/.work/
 output/logs/
+output/test/
 !output/**/.gitkeep
 
 # local media libraries (often large / licensed) - placeholders are regenerated on demand
 assets/gameplay/*
 assets/music/*
 assets/sound_effects/*
+assets/graphics/*
+assets/licenses/documents/*
 !assets/**/.gitkeep
 !assets/gameplay/tags.example.json
 

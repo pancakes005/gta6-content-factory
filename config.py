@@ -49,6 +49,10 @@ GAMEPLAY_DIR = ASSETS_DIR / "gameplay"
 MUSIC_DIR = ASSETS_DIR / "music"
 SFX_DIR = ASSETS_DIR / "sound_effects"
 FONTS_DIR = ASSETS_DIR / "fonts"
+GRAPHICS_DIR = ASSETS_DIR / "graphics"           # licensed overlays / templates (e.g. GTA Town, CC BY 4.0)
+LICENSES_DIR = ASSETS_DIR / "licenses"
+SOURCES_FILE = LICENSES_DIR / "sources.json"     # rights registry: every asset gets a rights flag
+PERMISSION_DOCS_DIR = LICENSES_DIR / "documents" # signed permissions / licence PDFs (git-ignored)
 
 OUTPUT_DIR = ROOT / "output"
 VIDEOS_DIR = OUTPUT_DIR / "videos"
@@ -57,6 +61,11 @@ CAPTIONS_DIR = OUTPUT_DIR / "captions"
 BATCHES_DIR = OUTPUT_DIR / "batches"      # resumable batch state files
 WORK_DIR = OUTPUT_DIR / ".work"           # intermediate render files
 LOGS_DIR = OUTPUT_DIR / "logs"
+# Test / mock renders are isolated from production: they never go to output/videos.
+TEST_OUTPUT_DIR = OUTPUT_DIR / "test"
+TEST_VIDEOS_DIR = TEST_OUTPUT_DIR / "videos"
+TEST_SCRIPTS_DIR = TEST_OUTPUT_DIR / "scripts"
+TEST_CAPTIONS_DIR = TEST_OUTPUT_DIR / "captions"
 HISTORY_FILE = SCRIPTS_DIR / "_history.json"            # duplicate guard
 MOCK_HISTORY_FILE = SCRIPTS_DIR / "_history_mock.json"  # duplicate guard (mock)
 
@@ -161,6 +170,26 @@ MUSIC_VOLUME_DB = _env_float("MUSIC_VOLUME_DB", -17.0)
 SFX_VOLUME_DB = _env_float("SFX_VOLUME_DB", -9.0)
 VOICE_VOLUME_DB = 0.0
 
+# Background music. Default: NONE -> a clean master (voice + licensed SFX); add TikTok
+# Commercial Music Library music when publishing. "local" uses only music files that
+# are individually approved in assets/licenses/sources.json.
+MUSIC_PROVIDER = _env("FACTORY_MUSIC_PROVIDER", "none").lower()
+MAX_WHOOSHES = _env_int("FACTORY_MAX_WHOOSHES", 6)   # per video; avoids repetitive transitions
+
+# --------------------------------------------------------------------------
+# Rights / production rules
+# --------------------------------------------------------------------------
+# Production = real Claude scripts + ElevenLabs voice + only APPROVED assets.
+# Monetized production additionally requires every asset to allow monetization.
+MONETIZED = _env_bool("FACTORY_MONETIZED", True)
+MIN_AUTHORIZED_CLIPS = _env_int("FACTORY_MIN_AUTHORIZED_CLIPS", 4)
+MIN_AUTHORIZED_FOOTAGE_SECONDS = _env_float("FACTORY_MIN_AUTHORIZED_SECONDS", 90.0)
+# Optional licensed overlay / template (transparent PNG, scaled to 1080x1920), e.g.
+# assets/graphics/gtatown/frame.png. Must be approved in the rights registry.
+OVERLAY_GRAPHIC = _env("FACTORY_OVERLAY")
+ONSCREEN_CREDITS = _env_bool("FACTORY_ONSCREEN_CREDITS", True)
+CREDIT_SECONDS = 3.5          # on-screen credit shown at the end of the video
+
 # --------------------------------------------------------------------------
 # Batch behaviour
 # --------------------------------------------------------------------------
@@ -188,6 +217,6 @@ def has_elevenlabs_key() -> bool:
 
 
 def ensure_dirs() -> None:
-    for d in (GAMEPLAY_DIR, MUSIC_DIR, SFX_DIR, FONTS_DIR, VIDEOS_DIR, SCRIPTS_DIR,
-              CAPTIONS_DIR, BATCHES_DIR, WORK_DIR, LOGS_DIR):
+    for d in (GAMEPLAY_DIR, MUSIC_DIR, SFX_DIR, FONTS_DIR, GRAPHICS_DIR, LICENSES_DIR, VIDEOS_DIR,
+              SCRIPTS_DIR, CAPTIONS_DIR, BATCHES_DIR, WORK_DIR, LOGS_DIR):
         d.mkdir(parents=True, exist_ok=True)

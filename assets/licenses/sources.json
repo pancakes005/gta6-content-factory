@@ -1,0 +1,122 @@
+{
+  "version": 1,
+  "_readme": "Rights registry. Every asset under assets/gameplay, assets/sound_effects, assets/music and assets/graphics resolves to a source by folder (longest match) or by an explicit entry in 'assets'. Only status 'approved' + commercial_use (+ monetization when FACTORY_MONETIZED=true) is allowed in production. Statuses: approved | review_required | blocked_pending_permission | revoked. Paths are relative to the project root. Check with: python main.py --assets",
+  "sources": {
+    "gtatown_graphics": {
+      "name": "GTA Town graphics and templates",
+      "owner": "GTA Town",
+      "website": "https://gtatown.com",
+      "kinds": ["graphics"],
+      "folders": ["assets/graphics/gtatown"],
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "status": "approved",
+      "commercial_use": true,
+      "monetization": true,
+      "modification": true,
+      "attribution": {
+        "required": true,
+        "text": "Credit: GTA Town, via gtatown.com",
+        "asset_link": "required",
+        "license_notice": "CC BY 4.0, https://creativecommons.org/licenses/by/4.0/ - scaled/overlaid"
+      },
+      "notes": "Only GTA Town's OWN graphics/templates released under CC BY 4.0. Record each file's page with --ingest ... --url."
+    },
+    "gtatown_sfx": {
+      "name": "GTA Town sound effects",
+      "owner": "GTA Town",
+      "website": "https://gtatown.com",
+      "kinds": ["sfx"],
+      "folders": ["assets/sound_effects/gtatown"],
+      "license": "CC0 1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "status": "approved",
+      "commercial_use": true,
+      "monetization": true,
+      "modification": true,
+      "attribution": {
+        "required": false,
+        "text": "Credit: GTA Town, via gtatown.com",
+        "asset_link": "optional"
+      },
+      "notes": "CC0 needs no attribution; credited anyway as requested."
+    },
+    "gtatown_music": {
+      "name": "GTA Town music",
+      "owner": "GTA Town / individual composers",
+      "website": "https://gtatown.com",
+      "kinds": ["music"],
+      "folders": ["assets/music/gtatown"],
+      "license": "varies per track",
+      "status": "review_required",
+      "per_asset_review": true,
+      "commercial_use": false,
+      "monetization": false,
+      "attribution": {
+        "required": true,
+        "text": "Music: via gtatown.com",
+        "asset_link": "required"
+      },
+      "notes": "Check EACH track's licence. Approve a track by adding an 'assets' entry with status, license, license_url, commercial_use, monetization and url. Music is off by default (FACTORY_MUSIC_PROVIDER=none)."
+    },
+    "rockstar_trailers": {
+      "name": "Rockstar Games - official GTA VI trailers",
+      "owner": "Rockstar Games / Take-Two Interactive",
+      "kinds": ["gameplay"],
+      "folders": ["assets/gameplay/rockstar_trailers"],
+      "license": "All rights reserved",
+      "status": "blocked_pending_permission",
+      "commercial_use": false,
+      "monetization": false,
+      "modification": false,
+      "requires_permission_document": true,
+      "permission_document": null,
+      "attribution": {
+        "required": true,
+        "text": "Footage: Rockstar Games",
+        "asset_link": "optional"
+      },
+      "notes": "Disabled for production until written permission or a suitable commercial licence exists. Then store it in assets/licenses/documents/, set permission_document, and change status/commercial_use/monetization."
+    },
+    "own_recordings": {
+      "name": "Gameplay recorded by the channel owner",
+      "owner": "channel owner",
+      "kinds": ["gameplay"],
+      "folders": ["assets/gameplay/own_recordings"],
+      "license": "own recording of a third-party game",
+      "status": "review_required",
+      "commercial_use": false,
+      "monetization": false,
+      "modification": true,
+      "attribution": {"required": false},
+      "notes": "Game footage remains subject to the game publisher's terms. Set status/commercial_use/monetization after you have checked that your use is permitted."
+    },
+    "_creator_template": {
+      "name": "Gameplay by @creator_handle",
+      "owner": "Creator Name (@creator_handle)",
+      "contact": "creator e-mail or DM link",
+      "kinds": ["gameplay"],
+      "folders": ["assets/gameplay/creators/creator_handle"],
+      "license": "written permission (see document)",
+      "status": "approved",
+      "commercial_use": true,
+      "monetization": true,
+      "modification": true,
+      "requires_permission_document": true,
+      "permission_document": "assets/licenses/documents/creator_handle_permission.pdf",
+      "permission_date": "2026-12-01",
+      "valid_until": null,
+      "platforms": ["tiktok"],
+      "attribution": {"required": true, "text": "Gameplay: @creator_handle", "asset_link": "optional"},
+      "notes": "TEMPLATE (ignored: keys starting with _). Copy, rename the key to creator_<handle>, fill in. See CREATOR_PERMISSION_TEMPLATE.md."
+    }
+  },
+  "assets": {
+    "_example": {
+      "source": "gtatown_graphics",
+      "url": "https://gtatown.com/<individual asset page>",
+      "title": "Asset title as published",
+      "sha256": "recorded by --ingest"
+    }
+  }
+}

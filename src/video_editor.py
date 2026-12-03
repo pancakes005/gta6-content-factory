@@ -41,20 +41,21 @@ def _audio_files(folder: Path) -> list[Path]:
     return sorted(real or files)
 
 
-def choose_music(mood: str, rng: random.Random) -> Path | None:
-    files = _audio_files(config.MUSIC_DIR)
-    if not files:
-        return None
-    mood_words = {"dark": ("dark", "horror", "ominous", "sinister"),
-                  "mysterious": ("myster", "ambient", "suspense", "eerie"),
-                  "tense": ("tense", "tension", "suspense", "thriller"),
-                  "hype": ("hype", "trap", "epic", "energy", "beat")}[mood]
-    matching = [f for f in files if any(w in f.name.lower() for w in mood_words)]
-    return rng.choice(matching or files)
+def choose_music(mood: str, rng: random.Random, production: bool = False):
+    """Background music via the configured provider (default: none = clean master)."""
+    from src.music_provider import get_provider
+
+    return get_provider().choose(mood, 0.0, rng, production)
 
 
-def choose_sfx(rng: random.Random) -> dict[str, list[Path]]:
-    files = _audio_files(config.SFX_DIR)
+def choose_sfx(rng: random.Random, production: bool = False) -> dict[str, list[Path]]:
+    """SFX by filename keyword. Production: only files the rights registry approves."""
+    if production:
+        from src.asset_registry import get_registry
+
+        files = [Path(r.path) for r in get_registry().scan("sfx") if r.production_ok]
+    else:
+        files = _audio_files(config.SFX_DIR)
     out: dict[str, list[Path]] = {k: [] for k in SFX_KINDS}
     for f in files:
         name = f.name.lower()
@@ -63,6 +64,46 @@ def choose_sfx(rng: random.Random) -> dict[str, list[Path]]:
                 out[kind].append(f)
                 break
     return out
+
+
+def plan_audio(*, duration: float, mood: str, cut_times: list[float], outro_start: float | None,
+               rng: random.Random, production: bool) -> dict:
+    """Decide music + SFX cues before rendering, so every asset can be rights-checked
+    and credited. Returns {"music": MusicTrack-dict|None, "cues": [{path, time, gain, kind}]}."""
+    music = choose_music(mood, rng, production)
+    sfx = choose_sfx(rng, production)
+    cues: list[dict] = []
+
+    def pick(kind: str, last: list) -> Path:
+        # vary the file: avoid repeating the previous one when alternatives exist
+        options = [f for f in sfx[kind] if f not in last[-1:]] or sfx[kind]
+        f = rng.choice(options)
+        last.append(f)
+        return f
+
+    def cue(kind: str, f: Path, t: float, gain: float) -> None:
+        jitter = rng.uniform(-1.5, 1.5)          # small level variation sounds less mechanical
+        cues.append({"kind": kind, "path": str(f), "time": round(max(0.0, t), 3),
+                     "gain": round(gain + jitter, 2)})
+
+    used: list = []
+    if sfx["impact"]:
+        cue("impact", pick("impact", used), 0.0, config.SFX_VOLUME_DB + 2)
+    if sfx["whoosh"]:
+        n = 0
+        for i, t in enumerate(cut_times[1:], 1):
+            if n >= config.MAX_WHOOSHES:
+                break
+            if i % 2 == 1 or i <= 2:
+                cue("whoosh", pick("whoosh", used), t - 0.12, config.SFX_VOLUME_DB - 3)
+                n += 1
+    if sfx["riser"] and outro_start and outro_start > 4:
+        riser = pick("riser", used)
+        rdur = min(media_duration(riser), 3.0)
+        cue("riser", riser, outro_start - rdur, config.SFX_VOLUME_DB - 2)
+    if sfx["glitch"] and outro_start:
+        cue("glitch", pick("glitch", used), outro_start - 0.05, config.SFX_VOLUME_DB - 4)
+    return {"music": music.to_dict() if music else None, "cues": cues}
 
 
 # --------------------------------------------------------------------------
@@ -138,60 +179,65 @@ def _stage_fonts(dest: Path) -> None:
             shutil.copyfile(f, dest / f.name)
 
 
-def compose_final(*, body: Path, voice: Path, subtitles: Path, duration: float, mood: str,
-                  cut_times: list[float], outro_start: float | None, out_path: Path,
-                  rng: random.Random, label: str) -> dict:
+def compose_final(*, body: Path, voice: Path, subtitles: Path, duration: float, audio: dict,
+                  out_path: Path, label: str, overlay_ass: Path | None = None,
+                  graphic: Path | None = None) -> dict:
+    """Burn subtitles (+ credits/test overlay, + optional licensed graphic) and mix
+    voice + planned music/SFX into the final 1080x1920 / 30 fps MP4."""
     D = round(duration, 3)
     inputs: list[str] = ["-i", str(body), "-i", str(voice)]
     fc: list[str] = []
+    idx = 2
     # FFmpeg runs with cwd = the subtitles folder, and the fonts are copied next to
     # subtitles.ass, so the filter only sees relative names. An absolute Windows path
     # (C:\\Users\\...) in fontsdir= is split at the drive-letter colon by the filtergraph
     # parser: libass then opens the fonts folder as the subtitle file and FFmpeg stops
     # with "Error initializing filters ... Invalid argument".
     _stage_fonts(subtitles.parent / "fonts")
-    fc.append("[0:v]ass=subtitles.ass:fontsdir=fonts,format=yuv420p[v]")
+    vin = "[0:v]"
+    if graphic:
+        loop = ["-loop", "1"] if graphic.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else ["-stream_loop", "-1"]
+        inputs += loop + ["-i", str(graphic)]
+        fc.append(f"[{idx}:v]scale={config.WIDTH}:{config.HEIGHT},format=rgba[gfx]")
+        fc.append(f"[0:v][gfx]overlay=0:0:shortest=1[base]")
+        vin = "[base]"
+        idx += 1
+    subs = "ass=subtitles.ass:fontsdir=fonts"
+    if overlay_ass:
+        subs += f",ass={overlay_ass.name}:fontsdir=fonts"   # same folder (cwd), relative name
+    fc.append(f"{vin}{subs},format=yuv420p[v]")
+
     stereo = "aformat=sample_rates=48000:channel_layouts=stereo"
-    fc.append(f"[1:a]{stereo},acompressor=threshold=-20dB:ratio=3:attack=5:release=120:makeup=2,"
+    # Voice: remove rumble, a little presence for phone speakers, gentle compression.
+    fc.append(f"[1:a]{stereo},highpass=f=80,equalizer=f=3200:t=q:w=1.2:g=2,"
+              f"acompressor=threshold=-20dB:ratio=3:attack=5:release=120:makeup=2,"
               f"apad,atrim=0:{D},asplit=2[vo][vsc]")
     mix = ["[vo]"]
-    idx = 2
 
-    music = choose_music(mood, rng)
+    music = audio.get("music")
     if music:
-        inputs += ["-stream_loop", "-1", "-i", str(music)]
-        fc.append(f"[{idx}:a]{stereo},atrim=0:{D},volume={config.MUSIC_VOLUME_DB}dB,"
+        inputs += ["-stream_loop", "-1", "-ss", f"{music.get('start', 0.0):.3f}", "-i", music["path"]]
+        fc.append(f"[{idx}:a]{stereo},atrim=0:{D},volume={music.get('gain_db', config.MUSIC_VOLUME_DB)}dB,"
                   f"afade=t=in:d=0.6,afade=t=out:st={max(0.0, D - 1.8):.2f}:d=1.8[mu]")
         fc.append("[mu][vsc]sidechaincompress=threshold=0.04:ratio=6:attack=15:release=350[mud]")
         mix.append("[mud]")
         idx += 1
     else:
         fc.append("[vsc]anullsink")
-        log.warning("  no music in %s - rendering without background music", config.MUSIC_DIR)
 
-    sfx = choose_sfx(rng)
-    cues: list[tuple[Path, float, float]] = []   # file, time, gain dB
-    if sfx["impact"]:
-        cues.append((rng.choice(sfx["impact"]), 0.0, config.SFX_VOLUME_DB + 2))
-    if sfx["whoosh"]:
-        for i, t in enumerate(cut_times[1:], 1):
-            if i % 2 == 1 or i <= 2:
-                cues.append((rng.choice(sfx["whoosh"]), max(0.0, t - 0.12), config.SFX_VOLUME_DB - 3))
-    if sfx["riser"] and outro_start and outro_start > 4:
-        riser = rng.choice(sfx["riser"])
-        rdur = min(media_duration(riser), 3.0)
-        cues.append((riser, max(0.0, outro_start - rdur), config.SFX_VOLUME_DB - 2))
-    if sfx["glitch"] and outro_start:
-        cues.append((rng.choice(sfx["glitch"]), max(0.0, outro_start - 0.05), config.SFX_VOLUME_DB - 4))
-    for f, t, gain in cues:
-        inputs += ["-i", str(f)]
-        ms = int(t * 1000)
-        fc.append(f"[{idx}:a]{stereo},volume={gain}dB,adelay={ms}:all=1[s{idx}]")
+    for c in audio.get("cues", []):
+        inputs += ["-i", c["path"]]
+        ms = int(c["time"] * 1000)
+        fc.append(f"[{idx}:a]{stereo},volume={c['gain']}dB,adelay={ms}:all=1[s{idx}]")
         mix.append(f"[s{idx}]")
         idx += 1
 
-    fc.append(f"{''.join(mix)}amix=inputs={len(mix)}:normalize=0:duration=first,atrim=0:{D},"
-              f"loudnorm=I={config.TARGET_LUFS}:TP=-1.5:LRA=11,aresample=48000,{stereo}[a]")
+    if len(mix) > 1:
+        fc.append(f"{''.join(mix)}amix=inputs={len(mix)}:normalize=0:duration=first,atrim=0:{D},"
+                  f"loudnorm=I={config.TARGET_LUFS}:TP=-1.5:LRA=11,aresample=48000,{stereo}[a]")
+    else:
+        fc.append(f"[vo]atrim=0:{D},loudnorm=I={config.TARGET_LUFS}:TP=-1.5:LRA=11,"
+                  f"aresample=48000,{stereo}[a]")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     args = inputs + [
@@ -203,7 +249,8 @@ def compose_final(*, body: Path, voice: Path, subtitles: Path, duration: float, 
         "-movflags", "+faststart", "-n", str(out_path),
     ]
     run_ffmpeg(args, duration=D, desc=f"{label} final", show_progress=True, cwd=subtitles.parent)
-    return {"music": music.name if music else None, "sfx_cues": len(cues)}
+    return {"music": Path(music["path"]).name if music else None, "sfx_cues": len(audio.get("cues", [])),
+            "graphic": graphic.name if graphic else None}
 
 
 def verify_output(path: Path) -> dict:
