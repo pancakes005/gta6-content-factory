@@ -8,10 +8,12 @@
 """
 from __future__ import annotations
 
+import shutil
+import tempfile
 from pathlib import Path
 
 import config
-from src.utils import escape_filter_path, log, run_ffmpeg
+from src.utils import FactoryError, log, run_ffmpeg
 
 CLIPS = [
     # name, colour A, colour B, label
@@ -26,33 +28,69 @@ CLIPS = [
 ]
 
 
+PLACEHOLDER_LABEL = "SAMPLE PLACEHOLDER - NOT GAMEPLAY"
+REPLACE_HINT = "replace with your own licensed footage"
+TIMECODE = "%{pts:hms}"   # drawtext expansion: running clip time (needs expansion=normal)
+
+
+def _write_text(path: Path, text: str) -> None:
+    """UTF-8, no BOM, no trailing newline (a newline would render as an extra line)."""
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
+def _drawtext(textfile: str, *, size: int, color: str, x: str, y: str,
+              expansion: str = "none", extra: str = "") -> str:
+    # Only plain relative file names appear in the filtergraph - no drive letters,
+    # backslashes, spaces, quotes or colons - so the same string is valid on
+    # Windows, macOS and Linux without any filtergraph escaping.
+    return (f"drawtext=fontfile=font.otf:textfile={textfile}:expansion={expansion}:"
+            f"fontcolor={color}:fontsize={size}:x={x}:y={y}{extra}")
+
+
 def make_sample_gameplay(force: bool = False, seconds: int = 24) -> list[Path]:
     out_dir = config.GAMEPLAY_DIR / config.SAMPLE_SUBDIR
     out_dir.mkdir(parents=True, exist_ok=True)
-    font = escape_filter_path(config.FONTS_DIR / "Montserrat-Black.otf")
+    font_src = config.FONTS_DIR / "Montserrat-Black.otf"
+    if not font_src.is_file():
+        raise FactoryError(f"Font not found: {font_src} (it ships with the project in assets/fonts).")
+    todo = [(i, c) for i, c in enumerate(CLIPS)
+            if force or not (out_dir / f"{c[0]}_sample.mp4").exists()]
+    if not todo:
+        return []
+
     made = []
-    for i, (name, c0, c1, label) in enumerate(CLIPS):
-        out = out_dir / f"{name}_sample.mp4"
-        if out.exists() and not force:
-            continue
-        src = (f"gradients=s=1280x720:r=30:d={seconds}:c0={c0}:c1={c1}:"
-               f"x0=0:y0=0:x1=1280:y1=720:speed=0.012:seed={i + 1}")
-        vf = ",".join([
-            
-            # moving shapes so cuts/zooms/pans are visible
-            f"drawbox=x='mod(t*150+{i * 200},1400)-120':y=430:w=120:h=60:color=white@0.35:t=fill",
-            f"drawbox=x='1280-mod(t*95+{i * 110},1400)':y=200:w=40:h=40:color=black@0.45:t=fill",
-            f"drawtext=fontfile={font}:text='SAMPLE PLACEHOLDER - NOT GAMEPLAY':fontcolor=white@0.85:"
-            f"fontsize=40:x=(w-tw)/2:y=h*0.40:box=1:boxcolor=black@0.45:boxborderw=18",
-            f"drawtext=fontfile={font}:text='{label}':fontcolor=white@0.9:fontsize=76:"
-            f"x=(w-tw)/2:y=h*0.52",
-            f"drawtext=fontfile={font}:text='replace with your own licensed footage':"
-            f"fontcolor=white@0.7:fontsize=28:x=(w-tw)/2:y=h*0.68",
-            f"drawtext=fontfile={font}:text='%{{pts\\:hms}}':fontcolor=white@0.6:fontsize=26:x=28:y=28",
-        ])
-        run_ffmpeg(["-y", "-f", "lavfi", "-i", src, "-vf", vf, "-c:v", "libx264", "-preset", "veryfast",
-                    "-crf", "28", "-pix_fmt", "yuv420p", str(out)], desc=f"sample {name}")
-        made.append(out)
+    # FFmpeg runs inside a scratch folder holding a copy of the font and the
+    # overlay texts, so drawtext only ever sees short relative names. This
+    # avoids the Windows failure where "C:\..." in fontfile= is split at the
+    # drive-letter colon by the filtergraph parser.
+    with tempfile.TemporaryDirectory(prefix="gta6_samples_") as tmp:
+        work = Path(tmp)
+        shutil.copyfile(font_src, work / "font.otf")
+        _write_text(work / "placeholder.txt", PLACEHOLDER_LABEL)
+        _write_text(work / "hint.txt", REPLACE_HINT)
+        _write_text(work / "timecode.txt", TIMECODE)
+
+        for i, (name, c0, c1, label) in todo:
+            out = (out_dir / f"{name}_sample.mp4").resolve()
+            _write_text(work / f"label_{i}.txt", label)
+            src = (f"gradients=s=1280x720:r=30:d={seconds}:c0={c0}:c1={c1}:"
+                   f"x0=0:y0=0:x1=1280:y1=720:speed=0.012:seed={i + 1}")
+            vf = ",".join([
+                # moving shapes so cuts/zooms/pans are visible
+                f"drawbox=x='mod(t*150+{i * 200},1400)-120':y=430:w=120:h=60:color=white@0.35:t=fill",
+                f"drawbox=x='1280-mod(t*95+{i * 110},1400)':y=200:w=40:h=40:color=black@0.45:t=fill",
+                _drawtext("placeholder.txt", size=40, color="white@0.85", x="(w-tw)/2", y="h*0.40",
+                          extra=":box=1:boxcolor=black@0.45:boxborderw=18"),
+                _drawtext(f"label_{i}.txt", size=76, color="white@0.9", x="(w-tw)/2", y="h*0.52"),
+                _drawtext("hint.txt", size=28, color="white@0.7", x="(w-tw)/2", y="h*0.68"),
+                _drawtext("timecode.txt", size=26, color="white@0.6", x="28", y="28", expansion="normal"),
+            ])
+            run_ffmpeg(["-y", "-f", "lavfi", "-i", src, "-vf", vf, "-c:v", "libx264", "-preset", "veryfast",
+                        "-crf", "28", "-pix_fmt", "yuv420p", str(out)], desc=f"sample {name}", cwd=work)
+            if not out.is_file() or out.stat().st_size == 0:
+                raise FactoryError(f"FFmpeg did not create {out}")
+            made.append(out)
     return made
 
 
