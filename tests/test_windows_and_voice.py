@@ -165,5 +165,45 @@ class OfflineVoiceModeTests(unittest.TestCase):
                 vg.generate_voice(self.TEXT, self.dir, mock=True)
 
 
+class SourceFolderMatchingTests(unittest.TestCase):
+    """Found on the real Windows runner: an absolute source folder written differently from the
+    resolved file path (8.3 short name such as C:\\Users\\RUNNER~1, or letter case) never matched,
+    so an approved file was reported as "no rights record"."""
+
+    def _rights(self, folder: str, clip: Path):
+        from src.asset_registry import Registry
+
+        data = {"version": 1, "assets": {},
+                "sources": {"t": {"name": "t", "kinds": ["gameplay"], "folders": [folder], "status": "approved",
+                                  "commercial_use": True, "monetization": True}}}
+        reg = Registry(data, Path(tempfile.gettempdir()) / "unused_sources.json")
+        return reg.rights(clip, "gameplay")
+
+    def _clip(self, d: Path) -> Path:
+        clip = d / "night_city_drive.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:d=1:r=10", str(clip)],
+                       check=True)
+        return clip
+
+    def test_alias_of_absolute_folder_matches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real"
+            real.mkdir()
+            alias = Path(tmp) / "ALIAS~1"
+            try:
+                os.symlink(real, alias, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"cannot create a directory symlink here: {exc}")
+            r = self._rights(str(alias), self._clip(real))
+            self.assertTrue(r.production_ok, r.reasons)
+            self.assertEqual(r.source_id, "t")
+
+    @unittest.skipUnless(os.name == "nt", "Windows paths are case-insensitive")
+    def test_folder_letter_case_ignored_on_windows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self._rights(str(Path(tmp)).upper(), self._clip(Path(tmp)))
+            self.assertTrue(r.production_ok, r.reasons)
+
+
 if __name__ == "__main__":
     unittest.main()

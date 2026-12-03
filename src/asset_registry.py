@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import os
 import json
 import re
 from dataclasses import asdict, dataclass, field
@@ -193,6 +194,26 @@ def record_placeholder(path: Path) -> None:
         _REGISTRY.facts._placeholders = None
 
 
+def _fold(path: str) -> str:
+    """Comparable form of a path: forward slashes; case-insensitive on Windows."""
+    path = path.replace("\\", "/")
+    return path.lower() if os.name == "nt" else path
+
+
+def _folder_prefixes(folder: str) -> set[str]:
+    """Prefixes a registry folder can match: project-relative ("assets/gameplay/x") or
+    absolute ("/data/footage/x", "D:\\Footage\\x"). Absolute folders are also resolved, so
+    Windows 8.3 short names (C:\\Users\\ANDREI~1) and letter case still match."""
+    f = folder.replace("\\", "/")
+    out = {_fold(f.rstrip("/") + "/"), _fold(f.strip("/") + "/")}
+    if Path(folder).is_absolute():
+        try:
+            out.add(_fold(Path(folder).resolve().as_posix().rstrip("/") + "/"))
+        except OSError:
+            pass
+    return out
+
+
 def rel_key(path: Path | str) -> str:
     p = Path(path).resolve()
     try:
@@ -258,12 +279,11 @@ class Registry:
         if entry.get("source") in self.sources:
             return entry["source"], self.sources[entry["source"]]
         best, best_len = None, -1
+        key = _fold(rel)
         for sid, s in self.sources.items():
             for folder in s.get("folders", []):
-                # project-relative ("assets/gameplay/x") or absolute ("/data/footage/x")
-                for f in {folder.replace("\\", "/").rstrip("/") + "/",
-                          folder.replace("\\", "/").strip("/") + "/"}:
-                    if rel.startswith(f) and len(f) > best_len:
+                for f in _folder_prefixes(folder):
+                    if key.startswith(f) and len(f) > best_len:
                         best, best_len = sid, len(f)
         return best, (self.sources.get(best, {}) if best else {})
 
