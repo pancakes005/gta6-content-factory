@@ -63,18 +63,27 @@ def _eleven_handler(log: list, audio: bytes):
     return H
 
 
-def make_voice_mp3(dest: Path, seconds: float = 34.0) -> Path:
-    """Speech-like test audio: espeak-ng when installed, else filtered noise bursts."""
-    wav = dest.with_suffix(".wav")
-    espeak = shutil.which("espeak-ng") or shutil.which("espeak")
+def make_voice_mp3(dest: Path, seconds: float = 34.0, force_fallback: bool = False) -> Path:
+    """Stand-in for an ElevenLabs response.
+
+    espeak-ng speech when installed; otherwise (e.g. Windows) a speech-like signal: band-limited
+    pink noise with a syllable/word envelope, loudness-normalised to about -20 LUFS. It is NOT
+    speech, but it is loud like speech, so the real voice pipeline (leading-silence trim at
+    -45 dBFS, levels, mix) is exercised exactly as with a real voice. (The previous fallback
+    peaked at -49 dBFS, so the trim removed everything and produced a header-only WAV.)
+    """
+    wav = dest.with_suffix(".src.wav")
+    espeak = None if force_fallback else (shutil.which("espeak-ng") or shutil.which("espeak"))
     if espeak:
         text = ("Okay, but hear me out. " * 3 + "This is a test voice for the content factory. ") * 4
         subprocess.run([espeak, "-v", "en-us", "-s", "150", "-w", str(wav), text], check=True, capture_output=True)
-        src = ["-i", str(wav)]
+        src, af = ["-i", str(wav)], "apad"
     else:
-        src = ["-f", "lavfi", "-i", f"anoisesrc=d={seconds}:a=0.3,bandpass=f=1000:w=1500,"
-                                     "volume='0.5+0.5*sin(2*PI*3*t)':eval=frame"]
-    subprocess.run(["ffmpeg", "-v", "error", "-y", *src, "-t", f"{seconds}", "-af", "apad",
+        src = ["-f", "lavfi", "-i", f"anoisesrc=d={seconds}:c=pink:a=0.8"]
+        af = ("highpass=f=300,lowpass=f=3400,"
+              "volume='0.12+0.88*pow(abs(sin(2*PI*2.3*t)),2)*gt(sin(2*PI*0.37*t+1.2),-0.55)':eval=frame,"
+              "loudnorm=I=-20:TP=-2:LRA=11")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *src, "-t", f"{seconds}", "-af", af,
                     "-ar", "44100", "-ac", "1", "-b:a", "128k", str(dest)], check=True)
     wav.unlink(missing_ok=True)
     return dest

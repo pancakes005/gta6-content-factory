@@ -173,7 +173,8 @@ def _espeak_tts(text: str, raw_path: Path, speed: float | None = None) -> None:
         raise FactoryError("espeak-ng not installed")
     # en-us male variant, slightly higher pitch than before for a younger sound
     res = subprocess.run([binary, "-v", "en-us+m3", "-s", "165", "-p", "50", "-g", "2",
-                          "-w", str(raw_path), text], capture_output=True, text=True)
+                          "-w", str(raw_path), text], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace")
     if res.returncode != 0:
         raise FactoryError(f"espeak-ng failed: {res.stderr[:200]}")
 
@@ -197,11 +198,37 @@ def _silent_track(text: str, raw_path: Path, speed: float | None = None) -> None
 # --------------------------------------------------------------------------
 # Main entry point
 # --------------------------------------------------------------------------
+def audio_levels(path: Path) -> tuple[float, float]:
+    """(mean dBFS, peak dBFS) via FFmpeg volumedetect."""
+    import subprocess
+
+    err = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af", "volumedetect",
+                          "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8",
+                         errors="replace").stderr
+    def grab(key: str) -> float:
+        m = re.search(rf"{key}:\s*(-?[\d.]+|-inf) dB", err)
+        return float(m.group(1)) if m and m.group(1) != "-inf" else float("-inf")
+    return grab("mean_volume"), grab("max_volume")
+
+
 def _trim(raw: Path, out: Path, engine: str) -> float:
-    af = ("silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.05"
+    af = (f"silenceremove=start_periods=1:start_threshold={config.MIN_SPEECH_DBFS:g}dB:start_silence=0.05"
           if engine != "silent" else "anull")
     run_ffmpeg(["-y", "-i", str(raw), "-af", f"{af},aresample=48000", "-ac", "1", str(out)], desc="voice trim")
-    return media_duration(out)
+    try:
+        dur = media_duration(out)
+    except FactoryError:
+        dur = 0.0          # e.g. header-only WAV: the trim removed everything
+    if engine != "silent":
+        raw_dur = media_duration(raw)
+        if dur < max(0.5, 0.25 * raw_dur):
+            mean, peak = audio_levels(raw)
+            raise FactoryError(
+                f"{engine} voice audio contains no audible speech: peak {peak:.1f} dBFS, mean {mean:.1f} dBFS "
+                f"(speech must exceed {config.MIN_SPEECH_DBFS:g} dBFS; {raw_dur:.1f}s received, {dur:.1f}s left "
+                f"after trimming leading silence). The audio is silent or far too quiet - check the voice/"
+                f"model output; nothing was rendered with it.")
+    return dur
 
 
 def generate_voice(text: str, work_dir: Path, mock: bool, tts_text: str | None = None,
@@ -220,7 +247,15 @@ def generate_voice(text: str, work_dir: Path, mock: bool, tts_text: str | None =
         engines.append(("elevenlabs", _elevenlabs_tts, "voice_raw.mp3"))
     elif not mock:
         log.warning("  ELEVENLABS_API_KEY not set - using offline test voice")
-    engines += [("espeak-ng", _espeak_tts, "voice_raw.wav"), ("silent", _silent_track, "voice_raw.wav")]
+    mode = config.OFFLINE_VOICE
+    if mode not in ("auto", "espeak", "silent"):
+        raise FactoryError(f"FACTORY_OFFLINE_VOICE must be auto, espeak or silent (got {mode!r})")
+    if mode == "espeak" and not find_espeak():
+        raise FactoryError("FACTORY_OFFLINE_VOICE=espeak but espeak-ng was not found. " + ESPEAK_HELP)
+    if mode in ("auto", "espeak"):
+        engines.append(("espeak-ng", _espeak_tts, "voice_raw.wav"))
+    if mode in ("auto", "silent"):
+        engines.append(("silent", _silent_track, "voice_raw.wav"))
 
     engine_used = None
     raw = None

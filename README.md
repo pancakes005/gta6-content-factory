@@ -222,7 +222,7 @@ is stamped `TEST RENDER - NOT FOR PUBLISHING`.
 | Missing | Fallback |
 |---|---|
 | Claude credentials | 12 hand-written, speculation-framed theory scripts (`src/mock_data.py`) |
-| ElevenLabs key | espeak-ng robotic voice. Useful for checking timing only. Without espeak-ng: a **silent** placeholder track, flagged as `⚠ NO VOICEOVER` in the log, summary and `manifest.json` (`FACTORY_ALLOW_SILENT_VOICE=false` makes it an error instead) |
+| ElevenLabs key | `FACTORY_OFFLINE_VOICE=auto` (default): espeak-ng robotic voice, useful for checking timing only; without espeak-ng a **silent** test track, flagged as `NO VOICEOVER` in the log, summary and `manifest.json` (`"voiceover": false, "voice_engine": "silent"`). `=espeak` requires espeak-ng (error if missing); `=silent` always uses the flagged silent track. `FACTORY_ALLOW_SILENT_VOICE=false` turns a silent track into an error |
 | Whisper model / backend | Estimated word timing from syllables + punctuation pauses |
 | Gameplay footage | Auto-generated abstract placeholders stamped **"SAMPLE PLACEHOLDER - NOT GAMEPLAY"** |
 | SFX | Noise-based test sound effects in `_samples/` (no tones). No music in test or production by default |
@@ -241,6 +241,16 @@ python -m unittest discover -s tests -v                                    # fas
 FACTORY_INTEGRATION_TESTS=1 python -m unittest tests.test_pipeline_integration -v   # ~6 min, end-to-end
 ```
 On Windows PowerShell: `$env:FACTORY_INTEGRATION_TESTS=1; python -m unittest tests.test_pipeline_integration -v`.
+Without espeak-ng the voice-dependent end-to-end checks are **skipped with an explicit reason**
+(they are not reported as passing); a separate test checks that the silent track is flagged.
+The tests run `main.py` with `PYTHONIOENCODING=cp1252` (the encoding Windows uses for piped
+output) and fail on any console encoding error. `.github/workflows/windows-tests.yml` runs the
+whole suite on a real Windows runner on every push.
+
+Console output: on consoles that cannot show symbols such as `✓ ✗ ━ ⚠` (Windows cp1252, piped or
+redirected output) they are written as ASCII (`OK X = !`) instead of crashing.
+A voice track with no audible speech (peak below -45 dBFS) stops that video at the voice step
+with a clear error instead of failing later in FFmpeg.
 The end-to-end tests run in a throwaway copy of the project with local stub servers instead
 of Claude/ElevenLabs; your output and assets are not touched.
 

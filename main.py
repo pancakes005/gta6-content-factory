@@ -72,8 +72,8 @@ def environment_report() -> bool:
         ok &= bool(path)
     import subprocess
     if check_binary("ffmpeg"):
-        filters = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
-        encoders = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+        filters = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+        encoders = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
         for name, present in (("libass (ass)", " ass " in filters), ("zoompan", "zoompan" in filters),
                               ("libx264", "libx264" in encoders)):
             print(f"  {name:<17} {'ok' if present else 'MISSING'}")
@@ -344,6 +344,8 @@ def voice_sample_command(text: str | None, mock: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from src.utils import install_safe_console
+    install_safe_console()   # Windows: piped/redirected output is cp1252 - never crash on symbols
     args = parse_args(argv)
     config.ensure_dirs()
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -482,7 +484,10 @@ def main(argv: list[str] | None = None) -> int:
     if not state.production:
         print("  ⚠ TEST renders - stamped 'TEST RENDER', not for publishing.")
     if silent:
-        print(f"  ⚠ {silent} video(s) have no voiceover: espeak-ng was not found and no ElevenLabs voice was used.")
+        why = ("FACTORY_OFFLINE_VOICE=silent" if config.OFFLINE_VOICE == "silent"
+               else "espeak-ng was not found")
+        print(f"  ⚠ {silent} video(s) have NO VOICEOVER (silent test track): {why} and no ElevenLabs voice "
+              f"was used. Install espeak-ng for an offline test voice.")
     if failed:
         print("  Some videos failed - run `python main.py --resume` to retry them.")
         return 3

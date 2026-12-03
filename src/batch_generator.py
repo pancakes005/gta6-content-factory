@@ -125,12 +125,12 @@ class BatchLock:
     def __enter__(self):
         if self.path.exists():
             try:
-                pid = int(self.path.read_text().strip())
+                pid = int(self.path.read_text(encoding="utf-8").strip())
                 os.kill(pid, 0)
                 raise FactoryError(f"Batch is already running in process {pid} ({self.path}).")
             except (ValueError, ProcessLookupError, PermissionError):
                 pass  # stale lock
-        self.path.write_text(str(os.getpid()))
+        self.path.write_text(str(os.getpid()), encoding="utf-8")
         return self
 
     def __exit__(self, *exc):
@@ -364,8 +364,9 @@ class BatchRunner:
                                        "license": r.license, "url": r.asset_url,
                                        "production_ok": r.production_ok} for r in used]}
             st.save()
-            log.info("%s render ✓ %dx%d %.0ffps %.1fs %.1fMB (music: %s, %d sfx cues)", label,
+            log.info("%s render ✓ %dx%d %.0ffps %.1fs %.1fMB (voice: %s, music: %s, %d sfx cues)", label,
                      meta["width"], meta["height"], meta["fps"], meta["duration"], meta["size_mb"],
+                     "NONE - silent test track" if s["voice"]["engine"] == "silent" else s["voice"]["engine"],
                      mix["music"], mix["sfx_cues"])
 
         # 12. Caption + hashtags ------------------------------------------
@@ -436,6 +437,8 @@ class BatchRunner:
                          "hook": (sc.get("script") or {}).get("hook"), "mood": sc.get("mood"),
                          "duration": r.get("duration"),
                          "voice_engine": (v["stages"].get("voice") or {}).get("engine"),
+                         "voiceover": bool(v["stages"].get("voice"))
+                                      and (v["stages"].get("voice") or {}).get("engine") != "silent",
                          "video": v["outputs"].get("video"),
                          "caption_file": v["outputs"].get("caption"), "error": v["error"],
                          "credits": r.get("credits", []), "assets": r.get("assets", [])})

@@ -171,7 +171,7 @@ def render_shots(shots: list[dict], mood: str, work_dir: Path, label: str) -> Pa
 def _write_concat_list(files: list[Path], path: Path) -> None:
     def q(p: Path) -> str:
         return str(p.resolve()).replace("'", "'\\''")
-    path.write_text("".join(f"file '{q(f)}'\n" for f in files))
+    path.write_text("".join(f"file '{q(f)}'\n" for f in files), encoding="utf-8")   # FFmpeg reads UTF-8
 
 
 def _stage_fonts(dest: Path) -> None:

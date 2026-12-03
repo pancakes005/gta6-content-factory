@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -30,9 +31,60 @@ class FFmpegError(FactoryError):
 
 
 # --------------------------------------------------------------------------
+# Windows-safe console output
+# --------------------------------------------------------------------------
+# On Windows, a PIPED or redirected stdout/stderr (CI, tests, `> log.txt`) uses the
+# locale code page (usually cp1252), which cannot encode the status symbols below.
+# Consoles that can encode them keep them; anything else gets ASCII equivalents.
+_ASCII_FALLBACK = str.maketrans({
+    "✓": "OK", "✗": "X", "━": "=", "⚠": "!", "•": "*", "→": "->", "←": "<-", "…": "...",
+    "—": "-", "–": "-", "“": '"', "”": '"', "‘": "'", "’": "'", "≥": ">=", "≤": "<=", "×": "x",
+    "█": "#", "▏": "|", "👇": "", "👀": "", "️": "",
+})
+
+
+def console_text(text: str, encoding: str | None) -> str:
+    """`text` if the stream encoding can represent it, else an ASCII-safe version."""
+    enc = encoding or "utf-8"
+    try:
+        text.encode(enc)
+        return text
+    except (UnicodeEncodeError, LookupError):
+        safe = text.translate(_ASCII_FALLBACK)
+        try:
+            return safe.encode(enc, errors="replace").decode(enc)
+        except LookupError:
+            return safe.encode("ascii", errors="replace").decode("ascii")
+
+
+class _SafeStream:
+    """Wraps sys.stdout/sys.stderr: every write is made encodable for the stream."""
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+
+    def write(self, s: str) -> int:
+        return self._stream.write(console_text(s, getattr(self._stream, "encoding", None)))
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def install_safe_console() -> None:
+    """Idempotent. Call before anything prints (main() does)."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        if stream is None or isinstance(stream, _SafeStream):
+            continue
+        if console_text("✓✗━⚠•", getattr(stream, "encoding", None)) != "✓✗━⚠•":
+            setattr(sys, name, _SafeStream(stream))
+
+
+# --------------------------------------------------------------------------
 # Logging
 # --------------------------------------------------------------------------
 def setup_logging(log_file: Path | None = None, verbose: bool = False) -> None:
+    install_safe_console()
     root = logging.getLogger()
     root.setLevel(logging.DEBUG)
     for h in list(root.handlers):
@@ -153,7 +205,7 @@ def check_binary(name: str) -> str | None:
 def ffprobe_json(path: Path) -> dict:
     cmd = ["ffprobe", "-v", "error", "-print_format", "json", "-show_format",
            "-show_streams", str(path)]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
         raise FFmpegError(f"ffprobe failed for {path}: {res.stderr.strip()[:300]}")
     return json.loads(res.stdout)
@@ -167,8 +219,10 @@ def media_duration(path: Path) -> float:
             if s.get("duration"):
                 dur = s["duration"]
                 break
-    if dur is None:
-        raise FFmpegError(f"Could not determine duration of {path}")
+    if dur is None or dur == "N/A":
+        size = path.stat().st_size if path.exists() else 0
+        raise FFmpegError(f"Could not determine duration of {path} ({size} bytes): the file has no "
+                          f"decodable audio/video (e.g. a WAV containing only a header)")
     return float(dur)
 
 
@@ -185,13 +239,14 @@ def run_ffmpeg(args: Sequence[str], *, duration: float | None = None, desc: str 
     log.debug("ffmpeg %s", " ".join(_quote(a) for a in args))
 
     if not (show_progress and duration):
-        res = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=cwd)
         if res.returncode != 0:
             _ffmpeg_failed(cmd, res.stderr, res.returncode, desc, cwd)
         return
 
     stderr_lines: list[str] = []
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          encoding="utf-8", errors="replace",
                           cwd=cwd) as proc:
         import threading
 
