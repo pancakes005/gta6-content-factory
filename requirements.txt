@@ -1,0 +1,14 @@
+# Core
+anthropic>=2.16.0          # Claude API (script generation)
+elevenlabs>=2.0.0          # ElevenLabs API (voiceover)
+faster-whisper>=1.1.0      # Whisper word timestamps (subtitle sync)
+pydantic>=2.7
+python-dotenv>=1.0
+tqdm>=4.66
+
+# System requirements (install separately):
+#   FFmpeg 6+ with libx264 and libass   (apt install ffmpeg / brew install ffmpeg)
+#   Optional offline test voice: espeak-ng (apt install espeak-ng / brew install espeak-ng)
+#
+# Alternative Whisper backend (used automatically if faster-whisper is missing):
+#   pip install openai-whisper

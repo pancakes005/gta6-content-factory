@@ -1,0 +1,6 @@
+{
+  "_comment": "Rename to tags.json. Keys are file names (or paths relative to assets/gameplay). Tags add to folder/filename tags.",
+  "my_drive_01.mp4": ["night", "city", "car"],
+  "harbor_cutscene.mov": ["boat", "keys", "sunset"],
+  "missions/bank_job_take2.mp4": ["heist", "police", "chase", "money"]
+}

@@ -1,0 +1,30 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Source: https://github.com/JulietaUla/Montserrat
+Upstream-Name: Montserrat
+Upstream-Contact: https://github.com/JulietaUla/Montserrat/issues
+
+Files:
+ *
+Copyright: 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)
+License: OFL-1.1
+
+Files:
+ debian/*
+Copyright:
+ 2023 Bastian Germann <bage@debian.org>
+License: CC0-1
+ On Debian systems, the full text of the Creative Commons Zero 1.0 Universal
+ can be found in the file `/usr/share/common-licenses/CC0-1.0'.
+
+License: OFL-1.1
+ -----------------------------------------------------------
+ SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+ -----------------------------------------------------------
+ .
+ PREAMBLE
+ The goals of the Open Font License (OFL) are to stimulate worldwide
+ development of collaborative font projects, to support the font creation
+ efforts of academic and linguistic communities, and to provide a free and
+ open framework in which fonts may be shared and improved in partnership
+ with others.
+ .

@@ -1,0 +1,32 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+
+# generated content
+output/videos/*
+output/scripts/*
+output/captions/*
+output/voice_samples/*
+output/batches/
+output/.work/
+output/logs/
+!output/**/.gitkeep
+
+# local media libraries (often large / licensed) - placeholders are regenerated on demand
+assets/gameplay/*
+assets/music/*
+assets/sound_effects/*
+!assets/**/.gitkeep
+!assets/gameplay/tags.example.json
+
+# temporary / OS / editor files
+*.log
+*.tmp
+*.tmp.mp4
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.env.*
+!.env.example
