@@ -12,6 +12,7 @@ output/batches/
 output/.work/
 output/logs/
 output/test/
+output/.cache/
 !output/**/.gitkeep
 
 # local media libraries (often large / licensed) - placeholders are regenerated on demand

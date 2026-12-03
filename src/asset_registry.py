@@ -23,6 +23,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -76,6 +77,122 @@ class Rights:
         return d
 
 
+# --------------------------------------------------------------------------
+# File facts + strict placeholder detection
+# --------------------------------------------------------------------------
+_NAME_MARKER = re.compile(r"placeholder|(^|[_\-. ])sample$", re.I)   # e.g. night_city_sample.mp4
+
+
+class FileFacts:
+    """Cached per-file facts (size, mtime, sha256, placeholder metadata tag).
+
+    Cached in output/.cache/asset_facts.json keyed by path + size + mtime, so large
+    footage is hashed at most once per change, and only when needed (ingested files
+    with a recorded sha256, or files whose size equals a known placeholder)."""
+
+    def __init__(self) -> None:
+        self.path = config.CACHE_DIR / "asset_facts.json"
+        try:
+            self.data: dict = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            self.data = {}
+        self._placeholders: dict[int, set[str]] | None = None
+
+    def _entry(self, p: Path) -> dict | None:
+        try:
+            st = p.stat()
+        except OSError:
+            return None
+        key = f"{p}|{st.st_size}|{st.st_mtime_ns}"
+        e = self.data.get(key)
+        if e is None:
+            e = self.data[key] = {"size": st.st_size}
+        return e
+
+    def _save(self) -> None:
+        try:
+            config.CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(self.path, json.dumps(self.data))
+        except OSError as exc:
+            log.debug("could not save %s: %s", self.path, exc)
+
+    def size(self, p: Path) -> int | None:
+        e = self._entry(p)
+        return e["size"] if e else None
+
+    def sha256(self, p: Path) -> str | None:
+        e = self._entry(p)
+        if e is None:
+            return None
+        if "sha256" not in e:
+            e["sha256"] = file_sha256(p)
+            self._save()
+        return e["sha256"]
+
+    def placeholder_tag(self, p: Path) -> bool:
+        e = self._entry(p)
+        if e is None:
+            return False
+        if "tag" not in e:
+            from src.utils import ffprobe_json
+            try:
+                tags = ffprobe_json(p).get("format", {}).get("tags", {}) or {}
+                e["tag"] = any(config.PLACEHOLDER_TAG in str(v) for v in tags.values())
+            except Exception:   # unreadable file: not a known placeholder; other checks decide
+                e["tag"] = False
+            self._save()
+        return e["tag"]
+
+    def placeholder_index(self) -> dict[int, set[str]]:
+        """size -> sha256s of every known placeholder: recorded at generation time plus
+        everything currently inside a _samples folder (covers samples made by older versions)."""
+        if self._placeholders is None:
+            idx: dict[int, set[str]] = {}
+            try:
+                recorded = json.loads(config.PLACEHOLDER_HASHES_FILE.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                recorded = {}
+            for sha, size in recorded.items():
+                idx.setdefault(int(size), set()).add(sha)
+            for root in (config.GAMEPLAY_DIR, config.SFX_DIR, config.MUSIC_DIR, config.GRAPHICS_DIR):
+                d = root / config.SAMPLE_SUBDIR
+                if d.is_dir():
+                    for f in d.rglob("*"):
+                        if f.is_file() and not f.name.startswith("."):
+                            idx.setdefault(f.stat().st_size, set()).add(self.sha256(f))
+            self._placeholders = idx
+        return self._placeholders
+
+    def placeholder_reason(self, p: Path, rel: str) -> str | None:
+        if config.SAMPLE_SUBDIR in Path(rel).parts:
+            return f"inside a '{config.SAMPLE_SUBDIR}' folder"
+        if _NAME_MARKER.search(p.stem):
+            return "file name marks it as a sample/placeholder (rename real footage)"
+        if not p.is_file():
+            return None
+        size = self.size(p)
+        known = self.placeholder_index().get(size or -1)
+        if known and self.sha256(p) in known:
+            return "identical to a generated placeholder (sha256 match)"
+        if p.suffix.lower() in config.VIDEO_EXTENSIONS | config.AUDIO_EXTENSIONS and self.placeholder_tag(p):
+            return f"carries the {config.PLACEHOLDER_TAG} metadata tag"
+        return None
+
+
+def record_placeholder(path: Path) -> None:
+    """Called by the sample generator: remember the placeholder's sha256 for good."""
+    try:
+        data = json.loads(config.PLACEHOLDER_HASHES_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    data[file_sha256(path)] = path.stat().st_size
+    config.CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(config.PLACEHOLDER_HASHES_FILE, json.dumps(data, indent=1))
+    global _REGISTRY
+    if _REGISTRY is not None:
+        _REGISTRY.facts._placeholders = None
+
+
 def rel_key(path: Path | str) -> str:
     p = Path(path).resolve()
     try:
@@ -99,6 +216,7 @@ class Registry:
         self.data.setdefault("sources", {})
         self.data.setdefault("assets", {})
         self.loaded = data is not None
+        self.facts = FileFacts()
 
     # ------------------------------------------------------------------
     @classmethod
@@ -142,9 +260,11 @@ class Registry:
         best, best_len = None, -1
         for sid, s in self.sources.items():
             for folder in s.get("folders", []):
-                f = folder.strip("/").rstrip("/") + "/"
-                if rel.startswith(f) and len(f) > best_len:
-                    best, best_len = sid, len(f)
+                # project-relative ("assets/gameplay/x") or absolute ("/data/footage/x")
+                for f in {folder.replace("\\", "/").rstrip("/") + "/",
+                          folder.replace("\\", "/").strip("/") + "/"}:
+                    if rel.startswith(f) and len(f) > best_len:
+                        best, best_len = sid, len(f)
         return best, (self.sources.get(best, {}) if best else {})
 
     def rights(self, path: Path | str, kind: str, monetized: bool | None = None) -> Rights:
@@ -152,11 +272,12 @@ class Registry:
         p = Path(path).resolve()
         rel = rel_key(p)
 
-        if config.SAMPLE_SUBDIR in Path(rel).parts:
+        why = self.facts.placeholder_reason(p, rel)
+        if why:
             return Rights(path=str(p), rel=rel, kind=kind, source_id="_placeholder",
                           source_name="Generated test placeholder", status="test_only",
                           license="generated by GTA6 Content Factory (test only)",
-                          reasons=[STATUSES["test_only"]])
+                          reasons=[f"{STATUSES['test_only']} ({why})"])
 
         entry = self.data["assets"].get(rel, {})
         sid, src = self._source_for(rel, entry)
@@ -208,8 +329,16 @@ class Registry:
         doc = src.get("permission_document")
         if src.get("requires_permission_document") and not doc:
             reasons.append("permission document required but not recorded")
-        if doc and not (config.ROOT / doc).is_file():
-            reasons.append(f"permission document missing: {doc}")
+        if doc:
+            d = config.ROOT / doc
+            if not d.is_file():
+                reasons.append(f"permission document missing: {doc}")
+            elif d.stat().st_size == 0:
+                reasons.append(f"permission document is empty: {doc}")
+        recorded = entry.get("sha256")
+        if recorded and p.is_file() and self.facts.sha256(p) != recorded:
+            reasons.append("file changed since it was registered (sha256 mismatch) - check it and "
+                           "re-register with --ingest")
         until = src.get("valid_until")
         if until:
             try:

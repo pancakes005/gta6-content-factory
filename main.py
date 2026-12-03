@@ -39,6 +39,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--check", action="store_true", help="check environment and exit")
     p.add_argument("--make-samples", action="store_true", help="generate placeholder TEST assets")
     p.add_argument("--assets", action="store_true", help="list every asset with its rights/permission flag")
+    p.add_argument("--quarantine-legacy", action="store_true",
+                   help="list old test/mock renders inside output/videos (add --confirm to move them to output/test/legacy)")
+    p.add_argument("--confirm", action="store_true", help="with --quarantine-legacy: actually move (never deletes)")
     p.add_argument("--ingest", metavar="FILE", help="add a local licensed file to the rights registry")
     p.add_argument("--source", metavar="ID", help="with --ingest: source id from assets/licenses/sources.json")
     p.add_argument("--url", metavar="URL", help="with --ingest: individual asset page (required for GTA Town graphics)")
@@ -142,6 +145,14 @@ def rights_report() -> bool:
     if not keys:
         print("    - production needs Claude credentials, ELEVENLABS_API_KEY and FACTORY_VOICE_ID "
               "(otherwise batches run as isolated TEST renders)")
+    legacy = legacy_test_outputs()
+    if legacy:
+        print(f"  ! {len(legacy)} old TEST/mock batch(es) are inside output/videos - review with "
+              "`python main.py --quarantine-legacy` (nothing is changed without --confirm)")
+    from src.sample_assets import obsolete_samples_present
+    old_audio = obsolete_samples_present()
+    if old_audio:
+        print(f"  old beep test audio  {len(old_audio)} file(s) present but DISABLED (never used)")
     print("  Details per file: python main.py --assets")
     return not problem and keys
 
@@ -167,6 +178,78 @@ def assets_command() -> int:
     if not any_rows:
         print("No asset files found under assets/.")
     return 0
+
+
+def legacy_test_outputs() -> list[dict]:
+    """Test/mock batches whose files sit in the PRODUCTION folders (made before test output
+    was isolated). Detected from batch state files and manifests."""
+    from src.batch_generator import BatchState
+    from src.utils import read_json
+
+    found: dict[str, dict] = {}
+    for f in sorted(config.BATCHES_DIR.glob("batch_*.json")):
+        d = read_json(f, {})
+        if d and BatchState(dict(d)).mode == "test" and (config.VIDEOS_DIR / d["batch_id"]).is_dir():
+            found[d["batch_id"]] = {"batch_id": d["batch_id"], "why": "batch state: test/mock batch"}
+    for m in sorted(config.VIDEOS_DIR.glob("*/manifest.json")):
+        d = read_json(m, {})
+        bid = m.parent.name
+        if bid not in found and (d.get("mode") == "test" or d.get("llm_mock") or d.get("voice_mock")):
+            found[bid] = {"batch_id": bid, "why": "manifest: mock content"}
+    for row in found.values():
+        bid = row["batch_id"]
+        row["folders"] = [str(d / bid) for d in (config.VIDEOS_DIR, config.SCRIPTS_DIR, config.CAPTIONS_DIR)
+                          if (d / bid).is_dir()]
+        row["videos"] = len(list((config.VIDEOS_DIR / bid).glob("*.mp4")))
+    return list(found.values())
+
+
+def legacy_command(confirm: bool) -> int:
+    """List (default) or, with --confirm, MOVE legacy test batches out of output/videos into
+    output/test/legacy/. Nothing is ever deleted."""
+    import shutil
+    from pathlib import Path
+
+    rows = legacy_test_outputs()
+    if not rows:
+        print("No test/mock renders found in the production folders.")
+        return 0
+    print(f"Test/mock renders inside production folders ({len(rows)} batches):")
+    for r in rows:
+        print(f"  {r['batch_id']:<28} {r['videos']} video(s)  [{r['why']}]")
+    if not confirm:
+        print("\nNothing was changed. To move them to output/test/legacy/ (nothing is deleted), run:\n"
+              "  python main.py --quarantine-legacy --confirm")
+        return 0
+    moves: list[tuple[Path, Path]] = []
+    for r in rows:
+        bid = r["batch_id"]
+        for src_root, kind in ((config.VIDEOS_DIR, "videos"), (config.SCRIPTS_DIR, "scripts"),
+                               (config.CAPTIONS_DIR, "captions")):
+            if (src_root / bid).is_dir():
+                moves.append((src_root / bid, config.TEST_OUTPUT_DIR / "legacy" / kind / bid))
+    for src, dst in moves:
+        if dst.exists():
+            log.error("Not moving %s: %s already exists", src, dst)
+            return 1
+    for src, dst in moves:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
+        print(f"  moved {src} -> {dst}")
+        # keep batch state paths valid (e.g. for --list / manifests)
+        state = config.BATCHES_DIR / f"{dst.name}.json"
+        if state.is_file():
+            text = state.read_text(encoding="utf-8")
+            new = text.replace(json_str(src), json_str(dst))
+            if new != text:
+                state.write_text(new, encoding="utf-8")
+    print("Done. Nothing was deleted.")
+    return 0
+
+
+def json_str(p) -> str:
+    import json
+    return json.dumps(str(p))[1:-1]
 
 
 def ingest_command(file: str, source_id: str, url: str | None, title: str | None) -> int:
@@ -292,6 +375,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.assets:
         return assets_command()
+
+    if args.quarantine_legacy:
+        return legacy_command(args.confirm)
 
     if args.ingest:
         if not args.source:

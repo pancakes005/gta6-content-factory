@@ -354,6 +354,7 @@ class BatchRunner:
                                 subtitles=Path(s["subtitles"]["ass"]), duration=duration, audio=audio,
                                 out_path=tmp_out, label=label, overlay_ass=overlay, graphic=self.graphic)
             meta = verify_output(tmp_out)
+            self._guard_destination(self.video_dir)
             final = safe_move(tmp_out, self.video_dir / f"{v['slug']}.mp4")   # never overwrites
             cover = unique_path(final.with_name(final.stem + "_cover.jpg"))
             extract_cover(final, cover)
@@ -398,6 +399,12 @@ class BatchRunner:
             raise FatalError(f"FACTORY_OVERLAY {r.rel} is not authorized for production: {'; '.join(r.reasons)}")
         log.info("Overlay graphic: %s (%s)", r.rel, r.license or r.status)
         return g
+
+    def _guard_destination(self, folder: Path) -> None:
+        """Last line of defence: test renders can never land in output/videos (and vice versa)."""
+        in_prod = config.VIDEOS_DIR.resolve() in folder.resolve().parents or folder.resolve() == config.VIDEOS_DIR.resolve()
+        if in_prod != self.production:
+            raise FatalError(f"Refusing to write a {'production' if self.production else 'TEST'} render to {folder}")
 
     def _shots_usable(self, shots: list[dict]) -> bool:
         if not all(Path(x["path"]).exists() for x in shots):

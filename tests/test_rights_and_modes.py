@@ -96,6 +96,8 @@ class RegistryTests(unittest.TestCase):
         with tempfile.NamedTemporaryFile(dir=config.ROOT, suffix=".pdf") as doc:
             rel = Path(doc.name).relative_to(config.ROOT).as_posix()
             ok = dict(base, permission_document=rel)
+            self.assertIn("permission document is empty", " ".join(reg({"c": ok}).rights(p, "gameplay").reasons))
+            doc.write(b"signed permission"); doc.flush()
             self.assertTrue(reg({"c": ok}).rights(p, "gameplay").production_ok)
             expired = dict(ok, valid_until=(dt.date.today() - dt.timedelta(days=1)).isoformat())
             self.assertFalse(reg({"c": expired}).rights(p, "gameplay").production_ok)
@@ -158,3 +160,88 @@ class ModeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StrictPlaceholderTests(unittest.TestCase):
+    """Placeholders must be recognised even when renamed, copied or re-muxed into an
+    approved folder. Uses a temporary cache so the real output/.cache is untouched."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = (config.CACHE_DIR, config.PLACEHOLDER_HASHES_FILE)
+        config.CACHE_DIR = Path(self.tmp.name) / "cache"
+        config.PLACEHOLDER_HASHES_FILE = config.CACHE_DIR / "placeholder_hashes.json"
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        config.CACHE_DIR, config.PLACEHOLDER_HASHES_FILE = self.saved
+        self.tmp.cleanup()
+
+    def _clip(self, name: str, tagged: bool) -> Path:
+        out = self.dir / name
+        cmd = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x90:d=1:r=10"]
+        if tagged:
+            cmd += ["-metadata", f"comment={config.PLACEHOLDER_TAG}"]
+        subprocess.run(cmd + [str(out)], check=True)
+        return out
+
+    def _approved(self, path: Path):
+        src = {"t": {"name": "t", "kinds": ["gameplay"], "folders": [Path(self.tmp.name).as_posix()],
+                     "status": "approved", "commercial_use": True, "monetization": True}}
+        return reg(src).rights(path, "gameplay")
+
+    def test_metadata_tag_detected_after_rename_and_remux(self):
+        orig = self._clip("generated.mp4", tagged=True)
+        remux = self.dir / "my_drive.mkv"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(orig), "-c", "copy", str(remux)], check=True)
+        r = self._approved(remux)
+        self.assertEqual(r.status, "test_only")
+        self.assertIn("metadata tag", r.reasons[0])
+
+    def test_recorded_hash_detected_after_copy(self):
+        from src.asset_registry import record_placeholder
+        import shutil
+
+        orig = self._clip("untagged_generated.mp4", tagged=False)
+        record_placeholder(orig)
+        copy = self.dir / "beach_drive.mp4"
+        shutil.copyfile(orig, copy)
+        r = self._approved(copy)
+        self.assertEqual(r.status, "test_only")
+        self.assertIn("sha256 match", r.reasons[0])
+
+    def test_name_marker_and_real_clip(self):
+        self.assertEqual(self._approved(self._clip("night_city_sample.mp4", False)).status, "test_only")
+        real = self._approved(self._clip("night_city_drive.mp4", False))
+        self.assertTrue(real.production_ok, real.reasons)
+
+    def test_checksum_mismatch_blocks_changed_file(self):
+        from src.asset_registry import file_sha256
+
+        clip = self._clip("creator_take1.mp4", False)
+        sha = file_sha256(clip)
+        src = {"t": {"name": "t", "kinds": ["gameplay"], "folders": [Path(self.tmp.name).as_posix()],
+                     "status": "approved", "commercial_use": True, "monetization": True}}
+        key = Path(clip).resolve().as_posix()
+        self.assertTrue(reg(src, {key: {"source": "t", "sha256": sha}}).rights(clip, "gameplay").production_ok)
+        with open(clip, "ab") as f:
+            f.write(b"tampered")
+        r = reg(src, {key: {"source": "t", "sha256": sha}}).rights(clip, "gameplay")
+        self.assertFalse(r.production_ok)
+        self.assertIn("sha256 mismatch", " ".join(r.reasons))
+
+
+class ObsoleteAudioTests(unittest.TestCase):
+    def test_old_beep_audio_is_never_selected(self):
+        from src.sample_assets import OBSOLETE_NAMES
+        from src.video_editor import _audio_files
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp) / config.SAMPLE_SUBDIR
+            d.mkdir()
+            for n in OBSOLETE_NAMES:
+                (d / n).write_bytes(b"x")
+            (d / "whoosh_transition_sample.wav").write_bytes(b"x")
+            names = {p.name for p in _audio_files(Path(tmp))}
+            self.assertEqual(names, {"whoosh_transition_sample.wav"})
+            self.assertTrue(all((d / n).exists() for n in OBSOLETE_NAMES))   # disabled, not deleted

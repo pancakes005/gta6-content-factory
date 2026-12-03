@@ -61,6 +61,9 @@ CAPTIONS_DIR = OUTPUT_DIR / "captions"
 BATCHES_DIR = OUTPUT_DIR / "batches"      # resumable batch state files
 WORK_DIR = OUTPUT_DIR / ".work"           # intermediate render files
 LOGS_DIR = OUTPUT_DIR / "logs"
+CACHE_DIR = OUTPUT_DIR / ".cache"                       # file facts (size/mtime/sha256/tags)
+PLACEHOLDER_HASHES_FILE = CACHE_DIR / "placeholder_hashes.json"   # every placeholder ever generated
+PLACEHOLDER_TAG = "GTA6_FACTORY_PLACEHOLDER"            # metadata marker written into generated samples
 # Test / mock renders are isolated from production: they never go to output/videos.
 TEST_OUTPUT_DIR = OUTPUT_DIR / "test"
 TEST_VIDEOS_DIR = TEST_OUTPUT_DIR / "videos"

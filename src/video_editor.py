@@ -36,7 +36,10 @@ def _even(x: float) -> int:
 # Asset choice
 # --------------------------------------------------------------------------
 def _audio_files(folder: Path) -> list[Path]:
-    files = [p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in config.AUDIO_EXTENSIONS]
+    from src.sample_assets import OBSOLETE_NAMES   # old beep/whistle test audio: disabled, never used
+
+    files = [p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in config.AUDIO_EXTENSIONS
+             and not (config.SAMPLE_SUBDIR in p.parts and p.name in OBSOLETE_NAMES)]
     real = [p for p in files if config.SAMPLE_SUBDIR not in p.parts]
     return sorted(real or files)
 

@@ -200,6 +200,13 @@ Each shot is center-cropped to 9:16. As a rough guide, ≥10 minutes of authoriz
 a 10-video batch without visible repeats (minimum for production: `FACTORY_MIN_AUTHORIZED_CLIPS`,
 `FACTORY_MIN_AUTHORIZED_SECONDS`).
 
+**Placeholder detection is strict.** A file counts as a test placeholder (never allowed in
+production) if it is in a `_samples/` folder, its name ends in `_sample` or contains
+`placeholder`, it is byte-identical to any placeholder ever generated (sha256 recorded in
+`output/.cache/placeholder_hashes.json`, plus everything in `_samples/`), or it carries the
+`GTA6_FACTORY_PLACEHOLDER` metadata tag (survives renaming and remuxing). Files registered with
+`--ingest` are checksum-verified: if one changes afterwards it is blocked until re-registered.
+
 The registry enforces what you record; it can't verify a licence or recognise footage by its
 content. Never put a file in a folder whose source doesn't cover it.
 
@@ -222,7 +229,20 @@ is stamped `TEST RENDER - NOT FOR PUBLISHING`.
 
 Placeholders live in `_samples/` sub-folders, are flagged `test_only` and are **never used in
 production**. Test runs create them when needed, or run `python main.py --make-samples`.
-Unit tests: `python -m unittest discover -s tests -v`.
+Old generated test audio with beep/whistle tones (`*_ambient/_suspense/_trap_beat_sample.mp3`,
+`glitch_static_sample.wav`, `riser_tension_sample.wav`) is disabled, never selected, and not deleted.
+
+Test/mock videos made before output was isolated may still sit in `output/videos/`:
+`python main.py --quarantine-legacy` lists them (changes nothing); add `--confirm` to move them
+to `output/test/legacy/` (never deletes).
+
+```bash
+python -m unittest discover -s tests -v                                    # fast unit tests
+FACTORY_INTEGRATION_TESTS=1 python -m unittest tests.test_pipeline_integration -v   # ~6 min, end-to-end
+```
+On Windows PowerShell: `$env:FACTORY_INTEGRATION_TESTS=1; python -m unittest tests.test_pipeline_integration -v`.
+The end-to-end tests run in a throwaway copy of the project with local stub servers instead
+of Claude/ElevenLabs; your output and assets are not touched.
 
 Mock scripts are for pipeline testing. Review them before posting anything.
 
