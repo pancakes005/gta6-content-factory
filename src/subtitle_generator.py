@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from dataclasses import asdict, dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -102,17 +103,42 @@ def whisper_import_hint(exc: BaseException) -> str:
     return f"{msg} -> `pip install --upgrade --force-reinstall faster-whisper`"
 
 
+WHISPER_SAMPLE_RATE = 16000
+
+
+def load_audio_16k(audio: Path):
+    """Decode any audio file with FFmpeg to the 16 kHz mono float32 array Whisper expects.
+
+    Whisper gets samples, not a file path, so its own decoders are never used: faster-whisper
+    decodes paths with PyAV and passes `metadata_errors=`, which newer PyAV releases removed
+    ("open() got an unexpected keyword argument 'metadata_errors'").
+    """
+    import numpy as np
+
+    res = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(audio),
+                          "-vn", "-ac", "1", "-ar", str(WHISPER_SAMPLE_RATE), "-f", "s16le", "-"],
+                         capture_output=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"FFmpeg could not decode {audio} for Whisper: "
+                           f"{res.stderr.decode('utf-8', 'replace').strip()[-300:]}")
+    samples = np.frombuffer(res.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+    if samples.size == 0:
+        raise RuntimeError(f"{audio} contains no audio for Whisper")
+    return samples
+
+
 def whisper_words(audio: Path, prompt: str) -> list[tuple[str, float, float]]:
     kind, model = _load_whisper()
+    samples = load_audio_16k(audio)
     words: list[tuple[str, float, float]] = []
     if kind == "faster":
-        segments, _ = model.transcribe(str(audio), language="en", word_timestamps=True,
+        segments, _ = model.transcribe(samples, language="en", word_timestamps=True,
                                        initial_prompt=prompt[:800], beam_size=5, vad_filter=False)
         for seg in segments:
             for w in seg.words or []:
                 words.append((w.word.strip(), float(w.start), float(w.end)))
     else:
-        result = model.transcribe(str(audio), language="en", word_timestamps=True, initial_prompt=prompt[:800])
+        result = model.transcribe(samples, language="en", word_timestamps=True, initial_prompt=prompt[:800])
         for seg in result["segments"]:
             for w in seg.get("words", []):
                 words.append((w["word"].strip(), float(w["start"]), float(w["end"])))

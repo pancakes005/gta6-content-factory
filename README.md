@@ -375,6 +375,9 @@ output/
   (e.g. `DLL load failed` on Windows: install the Microsoft Visual C++ Redistributable x64, then
   `pip install --force-reinstall faster-whisper ctranslate2 onnxruntime av`). Without Whisper,
   subtitles use estimated timing and the batch still completes.
+  The factory decodes the voiceover itself with FFmpeg and gives Whisper the audio samples, so
+  the `open() got an unexpected keyword argument 'metadata_errors'` error from faster-whisper
+  with newer PyAV (`av`) versions no longer occurs; no package downgrade is needed.
 
 ## Tuning
 
