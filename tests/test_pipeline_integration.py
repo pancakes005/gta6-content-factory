@@ -264,7 +264,7 @@ class PipelineIntegration(unittest.TestCase):
     def test_01b_mock_voiceover_present_and_loudness(self):
         batch = self._mock_batch()["batch"]
         row = self.manifest(batch)["videos"][0]
-        self.assertEqual((row["voice_engine"], row["voiceover"]), ("espeak", True), row)
+        self.assertEqual((row["voice_engine"], row["voiceover"]), ("espeak-ng", True), row)
         self.assertAlmostEqual(lufs(next(batch.glob("*.mp4"))), -14.0, delta=1.0)
 
     def test_01c_silent_offline_voice_is_flagged_not_claimed(self):
