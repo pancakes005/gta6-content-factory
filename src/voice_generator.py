@@ -7,8 +7,12 @@ YouTube voice.
 
 Engine order:
   1. ElevenLabs (voice chosen with FACTORY_VOICE_ID in .env)  - needs ELEVENLABS_API_KEY
-  2. espeak-ng (robotic, offline)                              - test fallback
-  3. silent timing track                                       - last-resort test fallback
+  2. Piper (local neural TTS, FACTORY_PIPER_MODEL)            - offline, no API
+  3. espeak-ng (robotic, offline)                              - test fallback
+  4. silent timing track                                       - last-resort test fallback,
+                                                                 always flagged as NO VOICEOVER
+FACTORY_OFFLINE_VOICE=auto|piper|espeak|silent controls 2-4. Production batches still accept
+only ElevenLabs (enforced in batch_generator); other engines make isolated TEST renders.
 
 The output is always a 48 kHz mono WAV with leading silence trimmed so the
 hook starts immediately. If the narration would exceed 45 s, ElevenLabs is
@@ -22,10 +26,13 @@ Helpers:
 from __future__ import annotations
 
 import datetime as dt
+import importlib.util
+import json
 import re
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import config
@@ -179,17 +186,95 @@ def _espeak_tts(text: str, raw_path: Path, speed: float | None = None) -> None:
         raise FactoryError(f"espeak-ng failed: {res.stderr[:200]}")
 
 
+PIPER_HELP = ("Piper setup: `pip install piper-tts` in this project's .venv, then put the voice model "
+              "(<name>.onnx) AND its config (<name>.onnx.json) in assets/voices/piper/, or point "
+              "FACTORY_PIPER_MODEL at the .onnx file. See README > Piper.")
+_PIPER_SKIP_LOGGED = False
+
+
+def piper_speaker() -> int:
+    raw = str(config.PIPER_SPEAKER).strip()
+    if not raw.isdigit():
+        raise FactoryError(f"FACTORY_PIPER_SPEAKER must be a whole number >= 0 (got {raw!r}).")
+    return int(raw)
+
+
+def piper_files() -> tuple[Path, Path]:
+    """(model .onnx, config .onnx.json) - absolute, relative paths resolved from the project folder."""
+    model = config.piper_model_path()
+    return model, model.with_name(model.name + ".json")
+
+
+def _piper_module_available() -> bool:
+    return importlib.util.find_spec("piper") is not None
+
+
+def piper_problem() -> str | None:
+    """Why Piper can't be used right now (None = ready). Checks the package, the model, its
+    .onnx.json config and the speaker ID - nothing is downloaded."""
+    model, cfg = piper_files()
+    if not _piper_module_available():
+        return f"the Piper package is not installed for {sys.executable}. {PIPER_HELP}"
+    if not model.is_file():
+        return f"Piper model not found: {model}. {PIPER_HELP}"
+    if not cfg.is_file():
+        return f"Piper model config not found: {cfg} (it must sit next to the model). {PIPER_HELP}"
+    try:
+        speaker = piper_speaker()
+        meta = json.loads(cfg.read_text(encoding="utf-8"))
+    except FactoryError as exc:
+        return str(exc)
+    except (OSError, ValueError) as exc:
+        return f"Piper model config {cfg} is not valid JSON ({exc})."
+    speakers = int(meta.get("num_speakers") or 1) if isinstance(meta, dict) else 1
+    if speaker >= speakers:
+        return (f"FACTORY_PIPER_SPEAKER={speaker} but {model.name} has {speakers} speaker(s) "
+                f"(valid IDs 0-{speakers - 1}).")
+    return None
+
+
+def piper_command(model: Path, speaker: int, out: Path) -> list[str]:
+    """`python -m piper` with THIS interpreter (the project's .venv); text is sent on stdin."""
+    return [sys.executable, "-m", "piper", "-m", str(model), "-s", str(speaker), "-f", str(out)]
+
+
+def _piper_tts(text: str, raw_path: Path, speed: float | None = None) -> None:
+    problem = piper_problem()
+    if problem:
+        raise FactoryError(problem)
+    model, _ = piper_files()
+    cmd = piper_command(model, piper_speaker(), raw_path)
+    line = " ".join(text.split())          # one input line -> one WAV file
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    raw_path.unlink(missing_ok=True)
+    try:
+        res = subprocess.run(cmd, input=line.encode("utf-8"), capture_output=True, env=env,
+                             cwd=str(config.ROOT), timeout=config.PIPER_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise FactoryError(f"Piper took longer than {config.PIPER_TIMEOUT}s and was stopped.") from exc
+    except OSError as exc:
+        raise FactoryError(f"Piper could not be started ({exc}).") from exc
+    if res.returncode != 0:
+        tail = res.stderr.decode("utf-8", "replace").strip()[-800:]
+        raise FactoryError(f"Piper failed (exit {res.returncode}): {tail or 'no error output'}\n"
+                           f"Command: {subprocess.list2cmdline(cmd)}")
+    if not raw_path.is_file() or raw_path.stat().st_size < 1000:
+        raise FactoryError(f"Piper finished but wrote no audio to {raw_path}.")
+
+
 def _silent_track(text: str, raw_path: Path, speed: float | None = None) -> None:
     """NOT a voice: a silent track of the estimated narration length, so timing,
     subtitles and the render can still be tested. Always announced with a warning."""
     global _SILENT_WARNED
     if not config.ALLOW_SILENT_VOICE:
-        raise FactoryError("No speech engine available (no ElevenLabs key in use, espeak-ng not found) and "
-                           "FACTORY_ALLOW_SILENT_VOICE=false. " + ESPEAK_HELP)
+        raise FactoryError("No speech engine available (no ElevenLabs key in use, Piper not set up, espeak-ng "
+                           "not found) and FACTORY_ALLOW_SILENT_VOICE=false. " + PIPER_HELP + " " + ESPEAK_HELP)
     if not _SILENT_WARNED:
         _SILENT_WARNED = True
-        log.warning("⚠  NO SPEECH ENGINE: espeak-ng was not found, so these test videos get a SILENT "
-                    "placeholder track instead of a voiceover (subtitles + timing only). %s", ESPEAK_HELP)
+        why = ("FACTORY_OFFLINE_VOICE=silent" if config.OFFLINE_VOICE == "silent"
+               else "neither Piper nor espeak-ng is available")
+        log.warning("⚠  NO SPEECH ENGINE: %s, so these test videos get a SILENT placeholder track instead "
+                    "of a voiceover (subtitles + timing only). %s", why, PIPER_HELP)
     seconds = max(config.MIN_DURATION - 2, len(text.split()) / 2.6)
     run_ffmpeg(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", f"{seconds:.2f}", str(raw_path)],
                desc="silent voice")
@@ -231,6 +316,51 @@ def _trim(raw: Path, out: Path, engine: str) -> float:
     return dur
 
 
+def voice_engines(mock: bool, quiet: bool = False) -> list[tuple[str, callable, str]]:
+    """Engines to try, in order: ElevenLabs (real runs with a key), then the offline chain
+    chosen by FACTORY_OFFLINE_VOICE. An explicitly selected offline engine that is not
+    available is an error - it never quietly turns into a silent track."""
+    global _PIPER_SKIP_LOGGED
+    if not mock and config.has_elevenlabs_key():
+        # an ElevenLabs failure stops the video (never a quiet downgrade), so nothing follows it
+        return [("elevenlabs", _elevenlabs_tts, "voice_raw.mp3")]
+    engines: list[tuple[str, callable, str]] = []
+    mode = config.OFFLINE_VOICE
+    if mode not in config.OFFLINE_VOICE_MODES:
+        raise FactoryError(f"FACTORY_OFFLINE_VOICE must be one of {', '.join(config.OFFLINE_VOICE_MODES)} "
+                           f"(got {mode!r})")
+    if mode == "piper":
+        problem = piper_problem()
+        if problem:
+            raise FactoryError(f"FACTORY_OFFLINE_VOICE=piper but Piper is not available: {problem}")
+        return engines + [("piper", _piper_tts, "voice_raw.wav")]
+    if mode == "espeak":
+        if not find_espeak():
+            raise FactoryError("FACTORY_OFFLINE_VOICE=espeak but espeak-ng was not found. " + ESPEAK_HELP)
+        return engines + [("espeak-ng", _espeak_tts, "voice_raw.wav")]
+    if mode == "auto":
+        problem = piper_problem()
+        if problem is None:
+            engines.append(("piper", _piper_tts, "voice_raw.wav"))
+        elif not _PIPER_SKIP_LOGGED and not quiet:
+            _PIPER_SKIP_LOGGED = True
+            log.info("  Piper offline voice not used: %s", problem)
+        if find_espeak():
+            engines.append(("espeak-ng", _espeak_tts, "voice_raw.wav"))
+    engines.append(("silent", _silent_track, "voice_raw.wav"))
+    return engines
+
+
+def offline_voice_name() -> str:
+    """The offline voice a test run will use (for status messages)."""
+    try:
+        names = [n for n, _, _ in voice_engines(mock=True, quiet=True)]
+    except FactoryError as exc:
+        return f"ERROR - {exc}"
+    return {"piper": "Piper", "espeak-ng": "espeak-ng (robotic)",
+            "silent": "NONE - SILENT test track (flagged as NO VOICEOVER)"}[names[0]]
+
+
 def generate_voice(text: str, work_dir: Path, mock: bool, tts_text: str | None = None,
                    max_seconds: float | None = None) -> dict:
     """Create voice.wav in work_dir. Returns {path, duration, engine, tempo, speed}.
@@ -242,20 +372,9 @@ def generate_voice(text: str, work_dir: Path, mock: bool, tts_text: str | None =
     out = work_dir / "voice.wav"
     spoken = tts_text or prepare_tts_text(text)
 
-    engines: list[tuple[str, callable, str]] = []
-    if not mock and config.has_elevenlabs_key():
-        engines.append(("elevenlabs", _elevenlabs_tts, "voice_raw.mp3"))
-    elif not mock:
+    if not mock and not config.has_elevenlabs_key():
         log.warning("  ELEVENLABS_API_KEY not set - using offline test voice")
-    mode = config.OFFLINE_VOICE
-    if mode not in ("auto", "espeak", "silent"):
-        raise FactoryError(f"FACTORY_OFFLINE_VOICE must be auto, espeak or silent (got {mode!r})")
-    if mode == "espeak" and not find_espeak():
-        raise FactoryError("FACTORY_OFFLINE_VOICE=espeak but espeak-ng was not found. " + ESPEAK_HELP)
-    if mode in ("auto", "espeak"):
-        engines.append(("espeak-ng", _espeak_tts, "voice_raw.wav"))
-    if mode in ("auto", "silent"):
-        engines.append(("silent", _silent_track, "voice_raw.wav"))
+    engines = voice_engines(mock)
 
     engine_used = None
     raw = None
@@ -267,9 +386,14 @@ def generate_voice(text: str, work_dir: Path, mock: bool, tts_text: str | None =
             engine_used, fn = name, fn_
             break
         except FactoryError as exc:
-            if name == "elevenlabs":
-                raise  # a real API failure should stop this video, not silently degrade
-            log.debug("voice engine %s unavailable: %s", name, exc)
+            # a real API failure, or an engine the user explicitly selected, stops this video
+            # instead of silently degrading
+            if name == "elevenlabs" or len(engines) == 1:
+                raise
+            if name == "piper":
+                log.warning("  Piper failed, falling back to the next offline voice: %s", exc)
+            else:
+                log.debug("voice engine %s unavailable: %s", name, exc)
     if engine_used is None or raw is None:
         raise FactoryError("No voice engine available")
 

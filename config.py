@@ -145,10 +145,26 @@ MAX_ATEMPO = 1.08             # last-resort time-stretch; more starts to sound r
 # Offline tests with no ElevenLabs key and no espeak-ng: allow a SILENT placeholder track
 # (clearly flagged in the log, manifest and summary). Set false to fail instead.
 ALLOW_SILENT_VOICE = _env_bool("FACTORY_ALLOW_SILENT_VOICE", True)
-# Offline (test/mock) voice: auto = espeak-ng if installed, else a flagged SILENT track;
-# espeak = require espeak-ng (error if missing); silent = always the flagged silent track.
+# Offline voice (no ElevenLabs in use): auto = Piper if set up, else espeak-ng, else a flagged
+# SILENT track; piper / espeak = require that engine (error if unavailable); silent = always
+# the flagged silent track.
 OFFLINE_VOICE = _env("FACTORY_OFFLINE_VOICE", "auto").lower()
 MIN_SPEECH_DBFS = -45.0       # audio quieter than this everywhere is treated as "no speech"
+OFFLINE_VOICE_MODES = ("auto", "piper", "espeak", "silent")
+# Piper (local neural TTS, run as `python -m piper` with this interpreter). Relative paths are
+# resolved from the project folder; the model's config must sit next to it as <model>.json.
+PIPER_MODEL = _env("FACTORY_PIPER_MODEL", "assets/voices/piper/en_US-libritts_r-medium.onnx")
+PIPER_SPEAKER = _env("FACTORY_PIPER_SPEAKER", "0")
+PIPER_TIMEOUT = 600           # seconds per narration
+
+
+def piper_model_path() -> Path:
+    """FACTORY_PIPER_MODEL as an absolute path (relative to the project folder; \\ or / both work)."""
+    raw = (PIPER_MODEL or "").strip().strip('"')
+    p = Path(raw.replace("\\", "/")) if os.name != "nt" else Path(raw)
+    return p if p.is_absolute() else (ROOT / p)
+
+
 
 # --------------------------------------------------------------------------
 # Whisper (subtitle sync)

@@ -78,8 +78,14 @@ def environment_report() -> bool:
                               ("libx264", "libx264" in encoders)):
             print(f"  {name:<17} {'ok' if present else 'MISSING'}")
             ok &= present
-    from src.voice_generator import find_espeak
-    print(f"  espeak-ng         {find_espeak() or 'not found -> offline test videos get a SILENT voice track (install it, see README)'}")
+    from src.voice_generator import find_espeak, offline_voice_name, piper_files, piper_problem, piper_speaker
+    piper_issue = piper_problem()
+    if piper_issue:
+        print(f"  Piper             not available: {piper_issue}")
+    else:
+        print(f"  Piper             ok ({piper_files()[0].name}, speaker {piper_speaker()})")
+    print(f"  espeak-ng         {find_espeak() or 'not found'}")
+    print(f"  Offline voice     {offline_voice_name()}   (FACTORY_OFFLINE_VOICE={config.OFFLINE_VOICE})")
     for mod in ("anthropic", "elevenlabs", "faster_whisper", "pydantic", "tqdm"):
         try:
             __import__(mod)
@@ -326,8 +332,9 @@ def voice_sample_command(text: str | None, mock: bool) -> int:
         log.error("Set FACTORY_VOICE_ID in .env first (find one with `python main.py --list-voices`).")
         return 2
     if not mock and not config.has_elevenlabs_key():
-        log.warning("No ELEVENLABS_API_KEY - the sample uses the robotic OFFLINE test voice, which only "
-                    "checks pacing. Add your key to .env to hear the real voice.")
+        from src.voice_generator import offline_voice_name
+        log.warning("No ELEVENLABS_API_KEY - the sample uses the OFFLINE test voice (%s). Add your key to "
+                    ".env to hear the ElevenLabs voice.", offline_voice_name())
         mock = True
     try:
         res = generate_sample(text, mock=mock)
@@ -419,13 +426,15 @@ def main(argv: list[str] | None = None) -> int:
                 log.warning("No Claude credentials found - using the offline MOCK script bank. "
                             "Set ANTHROPIC_API_KEY (or run `ant auth login`) for original AI scripts.")
             if voice_mock and not (args.mock or args.mock_voice or config.FORCE_MOCK):
-                log.warning("No ELEVENLABS_API_KEY - using the offline test voice (espeak-ng).")
+                log.warning("No ELEVENLABS_API_KEY - using the offline test voice.")
             if voice_mock:
-                from src.voice_generator import ESPEAK_HELP, find_espeak
-                if not find_espeak():
-                    log.warning("espeak-ng not found: offline videos will have a SILENT placeholder voice track"
-                                "%s. %s", "" if config.ALLOW_SILENT_VOICE else " - not allowed "
-                                "(FACTORY_ALLOW_SILENT_VOICE=false), videos will fail", ESPEAK_HELP)
+                from src.voice_generator import PIPER_HELP, offline_voice_name
+                name = offline_voice_name()
+                log.info("Offline test voice: %s", name)
+                if name.startswith("NONE"):
+                    log.warning("Offline videos will have a SILENT placeholder voice track%s. %s",
+                                "" if config.ALLOW_SILENT_VOICE else " - not allowed "
+                                "(FACTORY_ALLOW_SILENT_VOICE=false), videos will fail", PIPER_HELP)
             if not voice_mock and not config.VOICE_ID:
                 log.error("ELEVENLABS_API_KEY is set but no voice is selected. Add FACTORY_VOICE_ID=<id> "
                           "to .env (find one with `python main.py --list-voices`), or use --mock-voice.")
@@ -485,9 +494,9 @@ def main(argv: list[str] | None = None) -> int:
         print("  ⚠ TEST renders - stamped 'TEST RENDER', not for publishing.")
     if silent:
         why = ("FACTORY_OFFLINE_VOICE=silent" if config.OFFLINE_VOICE == "silent"
-               else "espeak-ng was not found")
+               else "neither Piper nor espeak-ng was available")
         print(f"  ⚠ {silent} video(s) have NO VOICEOVER (silent test track): {why} and no ElevenLabs voice "
-              f"was used. Install espeak-ng for an offline test voice.")
+              f"was used. Set up Piper (see README) for an offline test voice.")
     if failed:
         print("  Some videos failed - run `python main.py --resume` to retry them.")
         return 3

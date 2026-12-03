@@ -279,6 +279,46 @@ class PipelineIntegration(unittest.TestCase):
         info = probe(next(batch.glob("*.mp4")))
         self.assertEqual((info["w"], info["h"]), (1080, 1920))
 
+    def test_01d_piper_voice_in_mock_batch_and_resume(self):
+        """Full batch with FACTORY_OFFLINE_VOICE=piper (a fake `piper` module - no model download)."""
+        from tests.test_piper import FAKE_PIPER
+
+        fake = Path(self.tmp.name) / "fakepiper"
+        (fake / "piper").mkdir(parents=True, exist_ok=True)
+        (fake / "piper" / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "piper" / "__main__.py").write_text(FAKE_PIPER, encoding="utf-8")
+        model = self.p("assets/voices/piper/en_US-test-medium.onnx")
+        model.parent.mkdir(parents=True, exist_ok=True)
+        model.write_bytes(b"not a real onnx model")
+        model.with_name(model.name + ".json").write_text(json.dumps({"num_speakers": 904}), encoding="utf-8")
+        env = {"FACTORY_OFFLINE_VOICE": "piper", "PYTHONPATH": str(fake),
+               "FACTORY_PIPER_MODEL": r"assets\voices\piper\en_US-test-medium.onnx" if os.name == "nt"
+               else "assets/voices/piper/en_US-test-medium.onnx"}
+        r, batch = self.run_batch("--count", "1", "--mock", "--no-whisper", extra_env=env)
+        self.assertEqual(r.returncode, 0, self.out(r))
+        self.assertEqual(batch.parent, self.p("output/test/videos"))
+        row = self.manifest(batch)["videos"][0]
+        self.assertEqual((row["voice_engine"], row["voiceover"]), ("piper", True), row)
+        self.assertNotIn("NO VOICEOVER", r.stdout)
+        video = next(batch.glob("*.mp4"))
+        info = probe(video)
+        self.assertEqual((info["w"], info["h"], info["fps"]), (1080, 1920, "30/1"))
+        self.assertTrue(30 <= info["dur"] <= 45.5 and info["audio"], info)
+        self.assertAlmostEqual(lufs(video), -14.0, delta=1.0)
+        self.assertEqual(self.stubs.claude_log + self.stubs.eleven_log, [], "mock mode called an API")
+        # resume re-renders with the stored Piper voice (no new voice, no API)
+        f = self.p(f"output/batches/{batch.name}.json")
+        d = json.loads(f.read_text(encoding="utf-8"))
+        d["status"] = "partial"
+        d["videos"][0]["status"] = "pending"
+        d["videos"][0]["stages"]["render"] = d["videos"][0]["stages"]["caption"] = None
+        f.write_text(json.dumps(d), encoding="utf-8")
+        r = self.run_main("--resume", batch.name, "--no-whisper", extra_env=env)
+        self.assertEqual(r.returncode, 0, self.out(r))
+        self.assertEqual(len(list(batch.glob("*.mp4"))), 2)
+        d = json.loads(f.read_text(encoding="utf-8"))
+        self.assertEqual(d["videos"][0]["stages"]["voice"]["engine"], "piper")
+
     def test_02_mock_resume_stays_isolated_incl_legacy_state(self):
         bid = self._mock_batch()["batch"].name
         f = self.p(f"output/batches/{bid}.json")

@@ -8,6 +8,7 @@ tqdm>=4.66
 
 # System requirements (install separately):
 #   FFmpeg 6+ with libx264 and libass   (apt install ffmpeg / brew install ffmpeg)
+#   Optional offline voice: pip install piper-tts  (+ a model in assets/voices/piper/, see README)
 #   Optional offline test voice: espeak-ng (apt install espeak-ng / brew install espeak-ng)
 #
 # Alternative Whisper backend (used automatically if faster-whisper is missing):

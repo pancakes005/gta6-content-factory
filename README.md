@@ -49,7 +49,8 @@ are rejected and sent back to Claude for revision. Every video shows a
 
 - **Python 3.10+**
 - **FFmpeg 6+** with libx264 and libass (`apt install ffmpeg` / `brew install ffmpeg` / [ffmpeg.org](https://ffmpeg.org))
-- *(optional)* **espeak-ng**: offline test voice when no ElevenLabs key (`apt install espeak-ng` / `brew install espeak-ng` / Windows: the `.msi` from [espeak-ng releases](https://github.com/espeak-ng/espeak-ng/releases), found automatically in `C:\Program Files\eSpeak NG`, or set `ESPEAK_NG_PATH`)
+- *(optional)* **Piper**: natural-sounding offline voice when no ElevenLabs key is used - see [Offline voice: Piper](#offline-voice-piper)
+- *(optional)* **espeak-ng**: robotic offline test voice, used when Piper is not set up (`apt install espeak-ng` / `brew install espeak-ng` / Windows: the `.msi` from [espeak-ng releases](https://github.com/espeak-ng/espeak-ng/releases), found automatically in `C:\Program Files\eSpeak NG`, or set `ESPEAK_NG_PATH`)
 
 ### 2. Python packages
 
@@ -127,6 +128,61 @@ How the pipeline keeps 30–45 s reads natural:
 - The whole script is voiced in one request, so the intonation flows across sentences.
 - If a read runs past 45 s it is re-voiced at a slightly higher ElevenLabs speed (max 1.10).
   FFmpeg time-stretching (max +8 %) is only a last resort.
+
+### Offline voice: Piper
+
+[Piper](https://github.com/OHF-Voice/piper1-gpl) is a local neural text-to-speech engine. It
+runs on your PC with no API and no credits. The factory uses it whenever ElevenLabs is not in
+use (`--mock`, `--mock-voice`, or no `ELEVENLABS_API_KEY`).
+
+Voice engine order:
+
+1. **ElevenLabs**, when `ELEVENLABS_API_KEY` and `FACTORY_VOICE_ID` are set (not in `--mock`
+   runs). An ElevenLabs error stops that video; it never silently switches engine.
+2. **Piper**, when the package, the model and its `.onnx.json` config are all present.
+3. **espeak-ng** (robotic).
+4. A **silent** test track, always flagged as `NO VOICEOVER` (`"voiceover": false` in
+   `manifest.json`). Never presented as a voiceover.
+
+**Production videos still require ElevenLabs.** A batch without ElevenLabs is a TEST batch:
+it goes to `output/test/` and is stamped `TEST RENDER`. Piper therefore never replaces the
+production voice and doesn't change any rights check.
+
+Setup (Windows PowerShell, inside the project folder):
+
+```bash
+.venv\Scripts\activate
+pip install piper-tts
+```
+
+Put the model **and** its config side by side (download both from the Piper voices page; check
+the model card for the voice's licence):
+
+```
+assets/voices/piper/en_US-libritts_r-medium.onnx
+assets/voices/piper/en_US-libritts_r-medium.onnx.json
+```
+
+Test it directly:
+
+```bash
+python -m piper -m "assets\voices\piper\en_US-libritts_r-medium.onnx" -s 0 -f output\voice_tests\test.wav
+```
+
+Settings in `.env`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `FACTORY_PIPER_MODEL` | `assets/voices/piper/en_US-libritts_r-medium.onnx` | The `.onnx` model. Relative paths start at the project folder; `\` or `/` both work. The config must be `<model>.onnx.json` next to it |
+| `FACTORY_PIPER_SPEAKER` | `0` | Speaker ID for multi-speaker models (checked against `num_speakers` in the config) |
+| `FACTORY_OFFLINE_VOICE` | `auto` | `auto` = Piper, then espeak-ng, then flagged silent track; `piper` / `espeak` = that engine only (clear error if it is not available); `silent` = flagged silent track |
+
+The factory runs Piper with the same Python as the factory itself
+(`<python> -m piper -m <model> -s <speaker> -f <file>`, text on stdin), so Piper must be
+installed in the same `.venv`. Piper's output is converted to the usual 48 kHz mono WAV and
+trimmed like any other voice. Output with no audible speech is rejected.
+`python main.py --check` shows whether Piper is ready and which offline voice will be used.
+`python main.py --voice-sample --mock` renders a sample with it.
 
 ---
 
@@ -222,7 +278,7 @@ is stamped `TEST RENDER - NOT FOR PUBLISHING`.
 | Missing | Fallback |
 |---|---|
 | Claude credentials | 12 hand-written, speculation-framed theory scripts (`src/mock_data.py`) |
-| ElevenLabs key | `FACTORY_OFFLINE_VOICE=auto` (default): espeak-ng robotic voice, useful for checking timing only; without espeak-ng a **silent** test track, flagged as `NO VOICEOVER` in the log, summary and `manifest.json` (`"voiceover": false, "voice_engine": "silent"`). `=espeak` requires espeak-ng (error if missing); `=silent` always uses the flagged silent track. `FACTORY_ALLOW_SILENT_VOICE=false` turns a silent track into an error |
+| ElevenLabs key | `FACTORY_OFFLINE_VOICE=auto` (default): Piper if set up (see [Offline voice: Piper](#offline-voice-piper)), else the espeak-ng robotic voice (timing checks only); without either a **silent** test track, flagged as `NO VOICEOVER` in the log, summary and `manifest.json` (`"voiceover": false, "voice_engine": "silent"`). `=piper` / `=espeak` require that engine (error if unavailable); `=silent` always uses the flagged silent track. `FACTORY_ALLOW_SILENT_VOICE=false` turns a silent track into an error |
 | Whisper model / backend | Estimated word timing from syllables + punctuation pauses |
 | Gameplay footage | Auto-generated abstract placeholders stamped **"SAMPLE PLACEHOLDER - NOT GAMEPLAY"** |
 | SFX | Noise-based test sound effects in `_samples/` (no tones). No music in test or production by default |

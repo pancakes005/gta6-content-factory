@@ -146,7 +146,8 @@ class OfflineVoiceModeTests(unittest.TestCase):
         self.assertIsNone(res["voice_id"])
 
     def test_auto_without_espeak_falls_back_to_flagged_silent(self):
-        with mock.patch.object(config, "OFFLINE_VOICE", "auto"), mock.patch.object(vg, "find_espeak", return_value=None):
+        with mock.patch.object(config, "OFFLINE_VOICE", "auto"), mock.patch.object(vg, "find_espeak", return_value=None), \
+                mock.patch.object(vg, "piper_problem", return_value="Piper not set up (test)"):
             with self.assertLogs("factory", level="WARNING") as logs:
                 vg._SILENT_WARNED = False
                 res = vg.generate_voice(self.TEXT, self.dir, mock=True)

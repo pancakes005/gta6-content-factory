@@ -21,6 +21,8 @@ assets/music/*
 assets/sound_effects/*
 assets/graphics/*
 assets/licenses/documents/*
+assets/voices/piper/*.onnx
+assets/voices/piper/*.onnx.json
 !assets/**/.gitkeep
 !assets/gameplay/tags.example.json
 
