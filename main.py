@@ -86,7 +86,7 @@ def environment_report() -> bool:
         print(f"  Piper             ok ({piper_files()[0].name}, speaker {piper_speaker()})")
     print(f"  espeak-ng         {find_espeak() or 'not found'}")
     print(f"  Offline voice     {offline_voice_name()}   (FACTORY_OFFLINE_VOICE={config.OFFLINE_VOICE})")
-    for mod in ("anthropic", "elevenlabs", "faster_whisper", "pydantic", "tqdm"):
+    for mod in ("anthropic", "faster_whisper", "pydantic", "tqdm"):
         try:
             __import__(mod)
             print(f"  {mod:<17} ok")
@@ -105,12 +105,13 @@ def environment_report() -> bool:
                 ok = False
     print(f"  Claude            {'credentials found' if config.has_anthropic_credentials() else 'no credentials -> MOCK scripts'}"
           f" (model {config.CLAUDE_MODEL})")
-    print(f"  ElevenLabs        {'key found' if config.has_elevenlabs_key() else 'no key -> offline test voice'}")
-    if config.has_elevenlabs_key():
-        print(f"  Voice ID          {config.VOICE_ID or 'NOT SET - add FACTORY_VOICE_ID to .env (see --list-voices)'}")
-        ok &= bool(config.VOICE_ID)
-    print(f"  Voice settings    model={config.ELEVENLABS_MODEL_ID} stability={config.ELEVENLABS_STABILITY} "
-          f"similarity={config.ELEVENLABS_SIMILARITY} style={config.ELEVENLABS_STYLE} speed={config.ELEVENLABS_SPEED}")
+    print(f"  Voice engine      {config.VOICE_ENGINE}")
+    if config.VOICE_ENGINE == "piper":
+        ok &= not bool(piper_issue)
+        print("  Voice cost        FREE / local (no ElevenLabs API calls)")
+    elif not config.has_elevenlabs_key() or not config.VOICE_ID:
+        ok = False
+        print("  Voice setup       ElevenLabs selected but API key or voice ID is missing")
     print(f"  Fonts             {', '.join(p.name for p in config.FONTS_DIR.glob('*.otf')) or 'none'}")
     rights_report()
     return ok
@@ -144,13 +145,16 @@ def rights_report() -> bool:
         g = config.ROOT / config.OVERLAY_GRAPHIC
         r = reg.rights(g, "graphics")
         print(f"  overlay           {r.rel}: {'approved' if r.production_ok else 'NOT AUTHORIZED - ' + '; '.join(r.reasons)}")
-    keys = config.has_anthropic_credentials() and config.has_elevenlabs_key() and bool(config.VOICE_ID)
+    from src.voice_generator import piper_problem
+    voice_ready = not piper_problem() if config.VOICE_ENGINE == "piper" else (
+        config.has_elevenlabs_key() and bool(config.VOICE_ID))
+    keys = config.has_anthropic_credentials() and voice_ready
     print(f"  PRODUCTION        {'READY' if not problem and keys else 'NOT READY'}")
     if problem:
         print(f"    - {problem}")
     if not keys:
-        print("    - production needs Claude credentials, ELEVENLABS_API_KEY and FACTORY_VOICE_ID "
-              "(otherwise batches run as isolated TEST renders)")
+        print("    - production needs Claude credentials and a working configured voice engine "
+              "(Piper is free; ElevenLabs is optional and paid)")
     legacy = legacy_test_outputs()
     if legacy:
         print(f"  ! {len(legacy)} old TEST/mock batch(es) are inside output/videos - review with "
@@ -421,12 +425,18 @@ def main(argv: list[str] | None = None) -> int:
             log.info("Resuming batch %s", batch_id)
         else:
             llm_mock = args.mock or config.FORCE_MOCK or not config.has_anthropic_credentials()
-            voice_mock = args.mock or args.mock_voice or config.FORCE_MOCK or not config.has_elevenlabs_key()
+            voice_mock = args.mock or args.mock_voice or config.FORCE_MOCK
             if llm_mock and not (args.mock or config.FORCE_MOCK):
                 log.warning("No Claude credentials found - using the offline MOCK script bank. "
                             "Set ANTHROPIC_API_KEY (or run `ant auth login`) for original AI scripts.")
             if voice_mock and not (args.mock or args.mock_voice or config.FORCE_MOCK):
-                log.warning("No ELEVENLABS_API_KEY - using the offline test voice.")
+                log.warning("Using the offline test voice.")
+            if config.VOICE_ENGINE == "piper" and not voice_mock:
+                from src.voice_generator import piper_problem
+                problem = piper_problem()
+                if problem:
+                    log.error("Piper is selected but unavailable: %s", problem)
+                    return 2
             if voice_mock:
                 from src.voice_generator import PIPER_HELP, offline_voice_name
                 name = offline_voice_name()
@@ -435,18 +445,18 @@ def main(argv: list[str] | None = None) -> int:
                     log.warning("Offline videos will have a SILENT placeholder voice track%s. %s",
                                 "" if config.ALLOW_SILENT_VOICE else " - not allowed "
                                 "(FACTORY_ALLOW_SILENT_VOICE=false), videos will fail", PIPER_HELP)
-            if not voice_mock and not config.VOICE_ID:
-                log.error("ELEVENLABS_API_KEY is set but no voice is selected. Add FACTORY_VOICE_ID=<id> "
-                          "to .env (find one with `python main.py --list-voices`), or use --mock-voice.")
+            if not voice_mock and config.VOICE_ENGINE == "elevenlabs" and not config.VOICE_ID:
+                log.error("ElevenLabs is selected but no voice is selected. Set FACTORY_VOICE_ID or switch "
+                          "FACTORY_VOICE_ENGINE=piper in .env.")
                 return 2
             seed = args.seed if args.seed is not None else random.randrange(1_000_000)
             state = BatchState.create(args.count, llm_mock, voice_mock, seed)
             if state.production:
-                log.info("PRODUCTION batch: Claude %s + ElevenLabs voice + rights-approved assets only.",
-                         config.CLAUDE_MODEL)
+                log.info("PRODUCTION batch: Claude %s + %s voice + rights-approved assets only.",
+                         config.CLAUDE_MODEL, config.VOICE_ENGINE)
             else:
                 log.warning("TEST batch (%s): output goes to %s, never to output/videos.",
-                            "--mock" if (args.mock or config.FORCE_MOCK) else "no Claude/ElevenLabs credentials",
+                            "--mock" if (args.mock or config.FORCE_MOCK) else "no Claude credentials",
                             config.TEST_OUTPUT_DIR)
 
         if not state.production:
