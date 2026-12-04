@@ -286,12 +286,14 @@ class BatchRunner:
         script, text = s["script"]["data"], s["script"]["narration"]
 
         # 6. Voice --------------------------------------------------------
-        if self.production and s["voice"] and s["voice"].get("engine") != "elevenlabs":
-            s["voice"] = None   # a test voice must never end up in a production video
+        if self.production and s["voice"] and s["voice"].get("engine") != config.VOICE_ENGINE:
+            s["voice"] = None   # regenerate if a saved voice uses a different configured engine
         if not s["voice"] or not Path(s["voice"]["path"]).exists():
-            if self.production and not config.has_elevenlabs_key():
-                raise FatalError("Production batch needs ELEVENLABS_API_KEY (no offline/test voice in production). "
-                                 "Add it to .env and --resume, or start a --mock test batch.")
+            if config.VOICE_ENGINE == "piper":
+                from src.voice_generator import piper_problem
+                problem = piper_problem()
+                if problem:
+                    raise FatalError(f"Production needs the local Piper voice model: {problem}")
             s["voice"] = generate_voice(text, work, mock=st.data["voice_mock"],
                                         tts_text=script_tts_text(script))
             s["subtitles"] = s["render"] = None  # dependent stages must follow new audio
@@ -299,8 +301,9 @@ class BatchRunner:
             log.info("%s voice ✓ %s%s, %.1fs", label, s["voice"]["engine"],
                      f" ({s['voice']['voice_id']}, speed {s['voice']['speed']})" if s["voice"].get("voice_id") else "",
                      s["voice"]["duration"])
-        if self.production and s["voice"]["engine"] != "elevenlabs":
-            raise FatalError(f"Production voice must come from ElevenLabs, got {s['voice']['engine']!r}.")
+        if self.production and s["voice"]["engine"] != config.VOICE_ENGINE:
+            raise FatalError(f"Production voice must use configured engine {config.VOICE_ENGINE!r}, "
+                             f"got {s['voice']['engine']!r}.")
         if s["voice"]["engine"] == "silent":
             log.warning("%s voice ⚠ SILENT placeholder track - this video has NO voiceover (test only)", label)
         voice_dur = s["voice"]["duration"]
