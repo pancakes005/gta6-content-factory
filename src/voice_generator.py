@@ -321,10 +321,15 @@ def voice_engines(mock: bool, quiet: bool = False) -> list[tuple[str, callable, 
     chosen by FACTORY_OFFLINE_VOICE. An explicitly selected offline engine that is not
     available is an error - it never quietly turns into a silent track."""
     global _PIPER_SKIP_LOGGED
-    if not mock and config.has_elevenlabs_key():
-        # an ElevenLabs failure stops the video (never a quiet downgrade), so nothing follows it
+    if not mock and config.VOICE_ENGINE == "elevenlabs" and config.has_elevenlabs_key():
+        # Paid API use is opt-in only; Piper is the default and never calls ElevenLabs.
         return [("elevenlabs", _elevenlabs_tts, "voice_raw.mp3")]
     engines: list[tuple[str, callable, str]] = []
+    if config.VOICE_ENGINE == "piper":
+        problem = piper_problem()
+        if problem:
+            raise FactoryError(f"FACTORY_VOICE_ENGINE=piper but Piper is not available: {problem}")
+        return [("piper", _piper_tts, "voice_raw.wav")]
     mode = config.OFFLINE_VOICE
     if mode not in config.OFFLINE_VOICE_MODES:
         raise FactoryError(f"FACTORY_OFFLINE_VOICE must be one of {', '.join(config.OFFLINE_VOICE_MODES)} "
