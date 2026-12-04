@@ -24,6 +24,14 @@ jobs:
           ffmpeg -hide_banner -version | Select-Object -First 1
       - name: Install Python packages
         run: python -m pip install -r requirements.txt
+      - name: Install Piper and its test voice
+        shell: pwsh
+        run: |
+          python -m pip install piper-tts
+          New-Item -ItemType Directory -Force assets/voices/piper | Out-Null
+          $base = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/libritts_r/medium"
+          Invoke-WebRequest "$base/en_US-libritts_r-medium.onnx" -OutFile "assets/voices/piper/en_US-libritts_r-medium.onnx"
+          Invoke-WebRequest "$base/en_US-libritts_r-medium.onnx.json" -OutFile "assets/voices/piper/en_US-libritts_r-medium.onnx.json"
       - name: Console encoding (expected cp1252 when piped)
         run: python -c "import sys, locale; print(sys.stdout.encoding, locale.getpreferredencoding(False))"
       - name: Unit tests
