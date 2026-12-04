@@ -119,7 +119,16 @@ CLAUDE_USE_FALLBACKS = _env_bool("FACTORY_CLAUDE_USE_FALLBACKS", True)
 CLAUDE_MAX_TOKENS = 16000
 
 # --------------------------------------------------------------------------
-# ElevenLabs (voice)
+# Voice engine
+# --------------------------------------------------------------------------
+# Free/local-first default: Piper. Set FACTORY_VOICE_ENGINE=elevenlabs only if
+# the user explicitly opts into paid API usage.
+VOICE_ENGINE = _env("FACTORY_VOICE_ENGINE", "piper").lower()
+if VOICE_ENGINE not in {"piper", "elevenlabs"}:
+    VOICE_ENGINE = "piper"
+
+# --------------------------------------------------------------------------
+# ElevenLabs (optional paid voice)
 # --------------------------------------------------------------------------
 # Voice direction: young (20-25) American male gamer talking to friends -
 # friendly, relaxed, confident, slightly energetic. Pick the voice in .env:
