@@ -137,15 +137,17 @@ class PiperGenerationTests(PiperBase):
         with mock.patch.object(vg, "find_espeak", return_value="espeak-ng"):
             self.assertEqual([n for n, _, _ in vg.voice_engines(mock=True)], ["piper", "espeak-ng", "silent"])
             with mock.patch.object(config, "has_elevenlabs_key", return_value=True):
-                self.assertEqual([n for n, _, _ in vg.voice_engines(mock=False)], ["elevenlabs"])
+                # The production default remains local Piper even if an old API key exists.
+                self.assertEqual([n for n, _, _ in vg.voice_engines(mock=False)], ["piper"])
                 # mock runs never call the API, even with a key
                 self.assertEqual([n for n, _, _ in vg.voice_engines(mock=True)][0], "piper")
 
-    def test_elevenlabs_used_first_and_piper_not_called(self):
+    def test_elevenlabs_requires_explicit_paid_engine_opt_in(self):
         def fake_eleven(text, raw, speed=None):
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anoisesrc=d=4:a=0.4", str(raw)],
                            check=True)
-        with mock.patch.object(config, "has_elevenlabs_key", return_value=True), \
+        with mock.patch.object(config, "VOICE_ENGINE", "elevenlabs"), \
+                mock.patch.object(config, "has_elevenlabs_key", return_value=True), \
                 mock.patch.object(vg, "_elevenlabs_tts", fake_eleven):
             res = vg.generate_voice(TEXT, self.work, mock=False)
         self.assertEqual(res["engine"], "elevenlabs")
